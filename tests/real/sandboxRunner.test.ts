@@ -480,6 +480,7 @@ describe("develop stage", () => {
       sandbox.spawnStage(SPAWN);
       const result = await completion;
       expect(result.outcome).toBe("failure");
+      expect(result.failureKind).toBe("empty-stage");
       expect(result).not.toHaveProperty("endedWithoutCommitsOrEvidence");
       const runs = runner.findAll(/claude -p/);
       expect(runs).toHaveLength(3);
@@ -507,7 +508,9 @@ describe("develop stage", () => {
       const { runner, sandbox, completion } = harness({ commits: 0, config: { emptyStageRetries: 2 } });
       runner.fail(/npm ci/, new CommandFailure("docker", ["exec"], 1, "", "npm ci exploded"));
       sandbox.spawnStage(SPAWN);
-      expect((await completion).outcome).toBe("failure");
+      const result = await completion;
+      expect(result.outcome).toBe("failure");
+      expect(result.failureKind).toBeUndefined();
       expect(runner.findAll(/claude -p/)).toHaveLength(0);
     });
 
@@ -693,7 +696,7 @@ describe("review and simplify settlement", () => {
       "## What changed\n\n<!-- sandcastle:review -->\n## Review\n\nUNFIXABLE: the fix needs a schema migration",
     );
     sandbox.spawnStage(REVIEW);
-    expect((await completion).outcome).toBe("failure");
+    expect(await completion).toMatchObject({ outcome: "failure", failureKind: "unfixable" });
     expect(gh.appended).toEqual([]);
     expect(warnings.join()).toMatch(/unfixable in place .*: the fix needs a schema migration/);
   });
@@ -892,7 +895,7 @@ describe("salvage pass", () => {
     runner.hold(/claude -p/, 1);
     sandbox.spawnStage(SPAWN);
     await vi.advanceTimersByTimeAsync(600_000);
-    expect((await completion).outcome).toBe("failure");
+    expect(await completion).toMatchObject({ outcome: "failure", failureKind: "idle-timeout" });
     expect(runner.findAll(/claude -p/)).toHaveLength(1);
     expect(warnings.join()).toMatch(/0 commits — nothing to salvage/);
   });
@@ -953,7 +956,7 @@ describe("salvage pass", () => {
     sandbox.spawnStage(SPAWN);
     await vi.advanceTimersByTimeAsync(600_000);
     await vi.advanceTimersByTimeAsync(600_000);
-    expect((await completion).outcome).toBe("failure");
+    expect(await completion).toMatchObject({ outcome: "failure", failureKind: "salvage-failed" });
     expect(runner.findAll(/claude -p/)).toHaveLength(2);
     expect(warnings.join()).toMatch(/salvage pass also failed/);
   });

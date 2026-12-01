@@ -1,6 +1,7 @@
 import type { PullRequestSeam, TrackerWriter } from "../tracker/types.js";
 import type { TargetRepo } from "../model/runModel.js";
 import { BUILTIN_AGENT_STAGES, type BuiltinAgentStage } from "../project/stagesConfig.js";
+import type { FailureKind } from "./failureKind.js";
 
 /** The built-in agent stages; a project's chain may add custom ones (`stages` in config.json). */
 export const AGENT_STAGES = BUILTIN_AGENT_STAGES;
@@ -46,6 +47,7 @@ export interface StageCompletion {
   waitReason?: WaitReason;
   resumeAt?: number;
   resolved?: boolean;
+  failureKind?: FailureKind;
 }
 
 export const STAGE_LABELS = [

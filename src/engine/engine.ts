@@ -12,6 +12,7 @@ import {
   type StageName,
   type WaitReason,
 } from "./adapters.js";
+import { rebaseFailureKind, type FailureKind } from "./failureKind.js";
 import { RunHold, type HoldState } from "./hold.js";
 import { OperatorError } from "./operatorError.js";
 import { parkComment } from "./parkComment.js";
@@ -51,6 +52,7 @@ interface ItemState {
   label: StageLabel | undefined;
   warned: string | undefined;
   parkReason: string | undefined;
+  failureKind: FailureKind | undefined;
   wait: WaitState | undefined;
   pullRequestUrl: string | undefined;
   transientRetries: number;
@@ -83,6 +85,7 @@ export interface ItemView {
   dependsOn: number[];
   blockers: number[];
   parkReason: string | undefined;
+  failureKind: FailureKind | undefined;
   waitReason: WaitReason | undefined;
   resumeAt: string | undefined;
   pullRequestUrl: string | undefined;
@@ -300,7 +303,12 @@ export class Engine {
     } else if (completion.outcome === "failure" && completion.rework) {
       this.sendBackToDevelop(state, completion.rework);
     } else if (completion.outcome === "failure") {
-      this.park(state, this.failureReason(state, completion.stage), this.failureDetail(state, completion.detail));
+      this.park(
+        state,
+        this.failureReason(state, completion.stage),
+        this.failureDetail(state, completion.detail),
+        completion.failureKind ?? this.survivedConflictKind(state, completion.stage),
+      );
     } else if (completion.stage === "verify") {
       this.mergeItem(state);
     } else {
@@ -317,7 +325,7 @@ export class Engine {
     }
     this.adapters.sandbox.kill(itemNumber);
     this.freeSlot();
-    this.park(state, CANCEL_REASON, undefined);
+    this.park(state, CANCEL_REASON, undefined, "cancelled");
     this.fillSlots();
   }
 
@@ -444,6 +452,7 @@ export class Engine {
       dependsOn: [...state.item.dependsOn],
       blockers: this.blockersOf(state.item),
       parkReason: state.parkReason,
+      failureKind: state.failureKind,
       waitReason: state.wait?.reason,
       resumeAt: state.wait?.resumeAt === undefined ? undefined : new Date(state.wait.resumeAt).toISOString(),
       pullRequestUrl: state.pullRequestUrl,
@@ -479,6 +488,7 @@ export class Engine {
       label: item.admission === "done" ? "sc:done" : undefined,
       warned: undefined,
       parkReason: undefined,
+      failureKind: undefined,
       wait: undefined,
       pullRequestUrl: undefined,
       transientRetries: 0,
@@ -495,6 +505,7 @@ export class Engine {
         state,
         `rework limit reached — ${request.source} still fails after ${state.reworkRound} rework round(s)`,
         reworkLimitDetail([...state.reworkBriefs, brief], state.reworkLimit),
+        "rework-limit",
       );
       return;
     }
@@ -536,12 +547,13 @@ export class Engine {
 
   private holdTransient(state: ItemState, reason: string, detail: string | undefined): void {
     if (state.transientRetries >= TRANSIENT_BACKOFF_MS.length) {
-      this.park(state, `${reason} — still failing after ${TRANSIENT_BACKOFF_MS.length} transient retries`, detail);
+      this.park(state, `${reason} — still failing after ${TRANSIENT_BACKOFF_MS.length} transient retries`, detail, "transient-exhausted");
       return;
     }
     state.transientRetries += 1;
     state.wait = { reason: "transient", resumeAt: undefined };
     state.parkReason = undefined;
+    state.failureKind = undefined;
     this.moveTo(state, "waiting");
     this.adapters.ui.note(
       state.item.number,
@@ -558,6 +570,7 @@ export class Engine {
     const wait: WaitState = { reason, resumeAt: completion.resumeAt };
     state.wait = wait;
     state.parkReason = undefined;
+    state.failureKind = undefined;
     this.moveTo(state, "waiting");
     this.adapters.ui.note(state.item.number, waitMessage(wait));
     if (!this.runHold.raise(reason, completion.resumeAt)) return;
@@ -638,7 +651,7 @@ export class Engine {
       }
       state.nextStageIndex = placement.stageIndex;
       if (placement.kind === "parked") {
-        if (placement.parkReason) this.park(state, placement.parkReason, undefined);
+        if (placement.parkReason) this.park(state, placement.parkReason, undefined, undefined);
         else this.setPhase(state, "parked");
         continue;
       }
@@ -729,6 +742,7 @@ export class Engine {
   private readmitParked(state: ItemState): void {
     state.item = { ...state.item, admission: "queued" };
     state.parkReason = undefined;
+    state.failureKind = undefined;
     state.wait = undefined;
     state.resolveAttempted = false;
     state.conflictFiles = [];
@@ -874,7 +888,7 @@ export class Engine {
         ...withRework(this.reworkContext(state)),
       });
     } catch (cause) {
-      this.abandonStart(state, `${stage} stage could not start — the sandbox refused to spawn`, messageOf(cause));
+      this.abandonStart(state, `${stage} stage could not start — the sandbox refused to spawn`, messageOf(cause), "spawn-refused");
     }
   }
 
@@ -888,10 +902,12 @@ export class Engine {
       try {
         rebaseConflicts = git.syncWithIntegration(state.item.repo, state.branch, this.integrationBranch);
       } catch (cause) {
+        const detail = messageOf(cause);
         this.abandonStart(
           state,
           `${stage} stage could not start — rebasing ${state.branch} onto ${this.integrationBranch} failed`,
-          messageOf(cause),
+          detail,
+          rebaseFailureKind(detail),
         );
         return;
       }
@@ -914,7 +930,7 @@ export class Engine {
         ...withRework(this.reworkContext(state)),
       });
     } catch (cause) {
-      this.abandonStart(state, `${stage} stage could not start — the sandbox refused to spawn`, messageOf(cause));
+      this.abandonStart(state, `${stage} stage could not start — the sandbox refused to spawn`, messageOf(cause), "spawn-refused");
     }
   }
 
@@ -923,7 +939,7 @@ export class Engine {
     try {
       this.adapters.git.createItemBranch(state.item.repo, state.branch, this.integrationBranch);
     } catch (cause) {
-      this.abandonStart(state, `${what} could not start — creating ${state.branch} failed`, messageOf(cause));
+      this.abandonStart(state, `${what} could not start — creating ${state.branch} failed`, messageOf(cause), "branch-create-failed");
       return false;
     }
     state.branchCreated = true;
@@ -938,7 +954,7 @@ export class Engine {
       git.rebaseOntoIntegration(state.item.repo, state.branch, this.integrationBranch);
     } catch (cause) {
       if (isRebaseConflict(cause) && !state.resolveAttempted && this.startResolve(state, cause.files)) return;
-      this.abandonStart(state, rebaseFailureReason(cause, this.integrationBranch), rebaseFailureDetail(cause));
+      this.abandonStart(state, rebaseFailureReason(cause, this.integrationBranch), rebaseFailureDetail(cause), this.verifyRebaseKind(state, cause));
       return;
     }
     state.conflictFiles = [];
@@ -950,13 +966,22 @@ export class Engine {
         integrationBranch: this.integrationBranch,
       });
     } catch (cause) {
-      this.abandonStart(state, "verify gate could not start", messageOf(cause));
+      this.abandonStart(state, "verify gate could not start", messageOf(cause), "spawn-refused");
     }
   }
 
   private failureReason(state: ItemState, stage: StageName): string {
     if (stage !== "verify" || state.conflictFiles.length === 0) return stageFailureReason(stage);
     return `verify gate red — the merge conflict with ${this.integrationBranch} survived the resolve pass`;
+  }
+
+  private survivedConflictKind(state: ItemState, stage: StageName): FailureKind | undefined {
+    return stage === "verify" && state.conflictFiles.length > 0 ? "rebase-conflict-survived" : undefined;
+  }
+
+  private verifyRebaseKind(state: ItemState, cause: unknown): FailureKind {
+    if (isRebaseConflict(cause)) return state.resolveAttempted ? "rebase-conflict-survived" : "rebase-failed";
+    return rebaseFailureKind(messageOf(cause));
   }
 
   private failureDetail(state: ItemState, detail: string | undefined): string | undefined {
@@ -988,19 +1013,20 @@ export class Engine {
     }
   }
 
-  private abandonStart(state: ItemState, reason: string, detail: string | undefined): void {
+  private abandonStart(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind): void {
     this.freeSlot();
     if (transientSignature(detail)) {
       this.holdTransient(state, reason, detail);
       return;
     }
-    this.park(state, reason, detail);
+    this.park(state, reason, detail, kind);
   }
 
-  private park(state: ItemState, reason: string, detail: string | undefined): void {
+  private park(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind | undefined): void {
     const { gh, ui } = this.adapters;
     const itemNumber = state.item.number;
     state.parkReason = reason;
+    state.failureKind = kind;
     state.wait = undefined;
     this.moveTo(state, "parked");
     try {
@@ -1023,7 +1049,7 @@ export class Engine {
     try {
       mergedUrl = gh.mergePullRequest(itemNumber).url;
     } catch (cause) {
-      this.park(state, `merge into ${this.integrationBranch} failed`, messageOf(cause));
+      this.park(state, `merge into ${this.integrationBranch} failed`, messageOf(cause), "merge-failed");
       return;
     }
     state.pullRequestUrl = mergedUrl;

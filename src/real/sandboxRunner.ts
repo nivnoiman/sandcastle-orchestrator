@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { assertGitControlUnchanged, releaseGitControl, snapshotGitControl, type GitControlSnapshot } from "./gitGuard.js";
+import { assertGitControlUnchanged, GitControlTampered, releaseGitControl, snapshotGitControl, type GitControlSnapshot } from "./gitGuard.js";
+import { failureKindOf, KindedFailure, type FailureKind } from "../engine/failureKind.js";
 import type {
   CommandStageRequest,
   SandboxRunner,
@@ -126,7 +127,17 @@ interface StageResult {
   resolved?: boolean;
   detail?: string;
   rework?: ReworkRequest;
+  failureKind?: FailureKind;
   endedWithoutCommitsOrEvidence?: boolean;
+}
+
+export function stageFailureKind(cause: unknown): FailureKind | undefined {
+  const known = failureKindOf(cause);
+  if (known) return known;
+  if (isAgentIdleTimeout(cause)) return "idle-timeout";
+  if (cause instanceof GitControlTampered) return "git-guard";
+  if (cause instanceof CheckFailure) return "stage-checks-red";
+  return undefined;
 }
 
 export const EMPTY_RETRY_NOTE =
@@ -396,9 +407,10 @@ export class DockerSandboxRunner implements SandboxRunner {
           return;
         }
         const detail = this.describe(cause);
+        const failureKind = stageFailureKind(cause);
         this.finishLog(attempt, "failure");
         this.deps.warn(itemNumber, `${stage} stage failed: ${detail}`);
-        this.report(attempt, { itemNumber, stage, outcome: "failure", detail });
+        this.report(attempt, { itemNumber, stage, outcome: "failure", detail, ...(failureKind ? { failureKind } : {}) });
       },
     );
   }
@@ -482,7 +494,8 @@ export class DockerSandboxRunner implements SandboxRunner {
       }
       this.pushLocalTrackerBranchFromHost(worktree, request.branch);
       const { endedWithoutCommitsOrEvidence, ...result } = this.settleOutcome(request, worktree, baseline);
-      if (!endedWithoutCommitsOrEvidence || retry >= maxRetries) return result;
+      if (!endedWithoutCommitsOrEvidence) return result;
+      if (retry >= maxRetries) return { ...result, failureKind: "empty-stage" };
       this.deps.warn(request.itemNumber, `${request.stage} stage ended with no commits - retry ${retry + 1}/${maxRetries}`);
     }
   }
@@ -530,7 +543,7 @@ export class DockerSandboxRunner implements SandboxRunner {
     } catch (salvageCause) {
       if (isAgentWait(salvageCause)) throw salvageCause;
       const reason = messageOf(salvageCause);
-      throw new Error(`${request.stage} idle-timed out; salvage pass also failed: ${reason.slice(0, 300)}`);
+      throw new KindedFailure("salvage-failed", `${request.stage} idle-timed out; salvage pass also failed: ${reason.slice(0, 300)}`);
     }
   }
 
@@ -614,7 +627,7 @@ export class DockerSandboxRunner implements SandboxRunner {
     }
     const unfixable = unfixableReason(pullRequest.body, stage, round);
     if (unfixable) {
-      throw new Error(`${stage} declared the work unfixable in place on ${pullRequest.url}: ${unfixable}`);
+      throw new KindedFailure("unfixable", `${stage} declared the work unfixable in place on ${pullRequest.url}: ${unfixable}`);
     }
     const story = stage === "simplify" ? undefined : needsReworkStory(pullRequest.body, round, stage);
     if (story) {

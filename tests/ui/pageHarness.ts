@@ -188,6 +188,7 @@ export function pageItem(number: number, repo: string, phase: string): UiItem {
     dependsOn: [],
     blockers: [],
     parkReason: undefined,
+    failureKind: undefined,
     waitReason: undefined,
     resumeAt: undefined,
     pullRequestUrl: undefined,
