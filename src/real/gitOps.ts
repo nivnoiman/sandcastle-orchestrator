@@ -99,6 +99,27 @@ export function countCommitsAhead(
   return stdout.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
 }
 
+/** Never staged by a host-side leftover commit: the sanitized sandbox env sits untracked at the worktree root. */
+export const LEFTOVER_EXCLUDED_PATHS = [".env"] as const;
+
+export function leftoverPaths(porcelain: string): string[] {
+  return porcelain
+    .split(/\r?\n/)
+    .map((line) => line.slice(3).split(" -> ").at(-1)?.trim() ?? "")
+    .filter((path) => path.length > 0 && !(LEFTOVER_EXCLUDED_PATHS as readonly string[]).includes(path));
+}
+
+/** Commits whatever a killed agent left uncommitted, on the host; returns the paths it committed. */
+export function commitLeftovers(runner: CommandRunner, worktree: string, subject: string): string[] {
+  const status = runner.run({ command: "git", args: ["status", "--porcelain", "--untracked-files=all"], cwd: worktree });
+  const paths = leftoverPaths(status.stdout);
+  if (paths.length === 0) return [];
+  const excludes = LEFTOVER_EXCLUDED_PATHS.map((path) => `:(exclude)${path}`);
+  runner.run({ command: "git", args: ["add", "--all", "--", ".", ...excludes], cwd: worktree });
+  runner.run({ command: "git", args: ["commit", "--no-verify", "-m", subject], cwd: worktree });
+  return paths;
+}
+
 export function isRebasedOnto(runner: CommandRunner, worktree: string, integrationBranch: string): boolean {
   try {
     runner.run({ command: "git", args: ["fetch", "origin", "--prune"], cwd: worktree });
