@@ -2,9 +2,9 @@ import { messageOf } from "../messageOf.js";
 import type { CommandRunner } from "./commandRunner.js";
 
 /** Share of one core a container must burn between two samples to count as working. */
-export const BUSY_CPU_SHARE = 0.05;
+const BUSY_CPU_SHARE = 0.05;
 /** A sample further apart than this from the previous one only re-baselines. */
-export const PROBE_WINDOW_MS = 60_000;
+const PROBE_WINDOW_MS = 60_000;
 const PROBE_TIMEOUT_SECONDS = 15;
 const CGROUP_CPU_STAT = "/sys/fs/cgroup/cpu.stat";
 
@@ -15,8 +15,6 @@ export interface ActivityProbe {
 
 export interface ActivityProbeOptions {
   now?: () => number;
-  threshold?: number;
-  windowMs?: number;
   onError?: (message: string) => void;
 }
 
@@ -38,8 +36,6 @@ interface CpuSample {
 /** cgroup v2 `cpu.stat` deltas via `docker exec` (present under Docker Desktop/WSL2), else `docker stats --no-stream`. */
 export function containerActivityProbe(runner: CommandRunner, container: string, options: ActivityProbeOptions = {}): ActivityProbe {
   const now = options.now ?? Date.now;
-  const threshold = options.threshold ?? BUSY_CPU_SHARE;
-  const windowMs = options.windowMs ?? PROBE_WINDOW_MS;
   let previous: CpuSample | undefined;
   let cgroupReadable = true;
 
@@ -58,8 +54,8 @@ export function containerActivityProbe(runner: CommandRunner, container: string,
     previous = sample;
     if (!last) return false;
     const elapsedMs = sample.atMs - last.atMs;
-    if (elapsedMs <= 0 || elapsedMs > windowMs) return false;
-    return (sample.usageUsec - last.usageUsec) / 1000 / elapsedMs >= threshold;
+    if (elapsedMs <= 0 || elapsedMs > PROBE_WINDOW_MS) return false;
+    return (sample.usageUsec - last.usageUsec) / 1000 / elapsedMs >= BUSY_CPU_SHARE;
   };
 
   const statsBusy = (): boolean => {
@@ -70,7 +66,7 @@ export function containerActivityProbe(runner: CommandRunner, container: string,
         timeoutSeconds: PROBE_TIMEOUT_SECONDS,
       });
       const percent = parseDockerCpuPercent(stdout);
-      return percent !== undefined && percent / 100 >= threshold;
+      return percent !== undefined && percent / 100 >= BUSY_CPU_SHARE;
     } catch (cause) {
       options.onError?.(`activity probe of ${container} failed: ${messageOf(cause)}`);
       return false;

@@ -100,13 +100,13 @@ export function countCommitsAhead(
 }
 
 /** Never staged by a host-side leftover commit: the sanitized sandbox env sits untracked at the worktree root. */
-export const LEFTOVER_EXCLUDED_PATHS = [".env"] as const;
+const LEFTOVER_EXCLUDED_PATHS: readonly string[] = [".env"];
 
-export function leftoverPaths(porcelain: string): string[] {
+function leftoverPaths(porcelain: string): string[] {
   return porcelain
     .split(/\r?\n/)
     .map((line) => line.slice(3).split(" -> ").at(-1)?.trim() ?? "")
-    .filter((path) => path.length > 0 && !(LEFTOVER_EXCLUDED_PATHS as readonly string[]).includes(path));
+    .filter((path) => path.length > 0 && !LEFTOVER_EXCLUDED_PATHS.includes(path));
 }
 
 /** Commits whatever a killed agent left uncommitted, on the host; returns the paths it committed. */

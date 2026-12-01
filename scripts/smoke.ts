@@ -1,4 +1,3 @@
-import { STAGE_WALL_CLOCK_DEFAULT, TOOL_TIMEOUT_DEFAULT } from "../src/project/selfHealingConfig.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +5,7 @@ import { REWORK_LIMIT_DEFAULT } from "../src/engine/rework.js";
 import { isTargetRepo } from "../src/model/runModel.js";
 import { bootProject } from "../src/project/boot.js";
 import { DEFAULT_MONGO_IMAGE, integrationBase, knownRepos } from "../src/project/projectConfig.js";
+import { STAGE_WALL_CLOCK_DEFAULT, TOOL_TIMEOUT_DEFAULT } from "../src/project/selfHealingConfig.js";
 import { NodeCommandRunner, runWithIdleTimeout } from "../src/real/commandRunner.js";
 import {
   assertDockerReady,

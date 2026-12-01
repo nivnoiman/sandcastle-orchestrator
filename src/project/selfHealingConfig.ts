@@ -11,17 +11,18 @@ export interface SelfHealingConfig {
 
 type Json = Record<string, unknown>;
 
-export function positiveSeconds(raw: unknown, key: string, fallback: number): number {
-  if (raw === undefined) return fallback;
-  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1) {
-    throw new Error(`${key} must be a positive whole number of seconds, got ${JSON.stringify(raw)}`);
+function positiveSeconds(raw: Json, key: keyof SelfHealingConfig, fallback: number): number {
+  const value = raw[key];
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw new Error(`${key} must be a positive whole number of seconds, got ${JSON.stringify(value)}`);
   }
-  return raw;
+  return value;
 }
 
 export function parseSelfHealing(raw: Json): SelfHealingConfig {
   return {
-    toolTimeoutSeconds: positiveSeconds(raw["toolTimeoutSeconds"], "toolTimeoutSeconds", TOOL_TIMEOUT_DEFAULT),
-    stageWallClockSeconds: positiveSeconds(raw["stageWallClockSeconds"], "stageWallClockSeconds", STAGE_WALL_CLOCK_DEFAULT),
+    toolTimeoutSeconds: positiveSeconds(raw, "toolTimeoutSeconds", TOOL_TIMEOUT_DEFAULT),
+    stageWallClockSeconds: positiveSeconds(raw, "stageWallClockSeconds", STAGE_WALL_CLOCK_DEFAULT),
   };
 }

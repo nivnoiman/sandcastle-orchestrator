@@ -1,8 +1,8 @@
-import { parseSelfHealing, type SelfHealingConfig } from "./selfHealingConfig.js";
 import { readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { messageOf } from "../messageOf.js";
 import { parseAgents, type AgentsConfig } from "./agentsConfig.js";
+import { parseSelfHealing, type SelfHealingConfig } from "./selfHealingConfig.js";
 import { assertStageChecksTargets, parseStageChecks, type StageChecks } from "./stageChecks.js";
 import { customStageNames, parseStages, type StageSpec } from "./stagesConfig.js";
 
