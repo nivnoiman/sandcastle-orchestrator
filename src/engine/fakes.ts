@@ -41,6 +41,8 @@ export class RecordingAdapters implements Adapters {
   readonly humanSteps: HumanStep[] = [];
   failDoctor: ((itemNumber: number) => Error | undefined) | undefined;
   failSplit: Error | undefined;
+  strippedLines: number | undefined;
+  failSwap: Error | undefined;
   failRebase: ((repo: TargetRepo, branch: string) => Error | undefined) | undefined;
   failSync: ((repo: TargetRepo, branch: string) => Error | undefined) | undefined;
   failCreateItemBranch: ((repo: TargetRepo, branch: string) => Error | undefined) | undefined;
@@ -66,6 +68,7 @@ export class RecordingAdapters implements Adapters {
       this.log.push(`remove-label #${itemNumber} ${label}`);
     },
     swapLabels: (itemNumber, removeLabel, addLabel) => {
+      if (this.failSwap) throw this.failSwap;
       this.log.push(`swap-labels #${itemNumber} ${removeLabel}→${addLabel}`);
     },
     comment: (itemNumber, body) => {
@@ -83,7 +86,7 @@ export class RecordingAdapters implements Adapters {
     },
     stripCriteria: (itemNumber, criteria) => {
       this.log.push(`strip #${itemNumber} ${criteria.join(" | ")}`);
-      return criteria.length;
+      return this.strippedLines ?? criteria.length;
     },
     mergePullRequest: (itemNumber) => {
       const failure = this.failMerge?.(itemNumber);

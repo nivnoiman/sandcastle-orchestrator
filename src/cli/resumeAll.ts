@@ -42,11 +42,16 @@ function stateOf(project: ResumableProject): ProjectResumeState {
   }
 }
 
+let lastDockerError: string | undefined;
+
 function dockerUp(): boolean {
   try {
     runner.run({ command: "docker", args: ["info", "--format", "{{.ServerVersion}}"], timeoutSeconds: 20 });
     return true;
-  } catch {
+  } catch (cause) {
+    const reason = messageOf(cause);
+    if (reason !== lastDockerError) log(`docker is not reachable: ${reason}`);
+    lastDockerError = reason;
     return false;
   }
 }

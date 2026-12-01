@@ -85,10 +85,17 @@ function parseLabelNames(raw: string): string[] {
     .filter((name): name is string => typeof name === "string");
 }
 
-function parseIssueBody(raw: string): string {
-  const parsed: unknown = JSON.parse(raw);
-  if (typeof parsed !== "object" || parsed === null || !("body" in parsed)) return "";
-  return typeof parsed.body === "string" ? parsed.body : "";
+function parseIssueBody(itemNumber: number, raw: string): string {
+  const unreadable = (why: string) => new Error(`gh issue view #${itemNumber} gave no readable body (${why}): ${JSON.stringify(raw.slice(0, 200))}`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (cause) {
+    throw unreadable(messageOf(cause));
+  }
+  if (typeof parsed !== "object" || parsed === null || !("body" in parsed)) throw unreadable("no body field");
+  if (typeof parsed.body !== "string") throw unreadable("body is not a string");
+  return parsed.body;
 }
 
 const CUSTOM_STAGE_LABEL_COLOR = "5319E7";
@@ -179,7 +186,7 @@ export class RealGhClient implements GhClient, TrackerItemReader, PullRequestSea
 
   stripCriteria(itemNumber: number, criteria: readonly string[]): number {
     const { stdout } = this.gh(["issue", "view", String(itemNumber), "--repo", this.deps.hubRepo, "--json", "body"]);
-    const stripped = stripCriterionLines(parseIssueBody(stdout.trim() || "{}"), criteria);
+    const stripped = stripCriterionLines(parseIssueBody(itemNumber, stdout.trim()), criteria);
     if (stripped.removed === 0) return 0;
     this.deps.runner.run({
       command: "gh",

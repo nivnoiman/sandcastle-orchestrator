@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { messageOf } from "../messageOf.js";
 import type { FileSystemPort } from "../real/fileSystem.js";
 
 /** A run that was in flight; one still listed at logon died with the machine and `sandcastle resume-all` relaunches it. */
@@ -26,17 +27,21 @@ function isLiveRun(value: unknown): value is LiveRun {
   return isPositiveInteger(parent) && isPositiveInteger(cap);
 }
 
-/** An unreadable record reads as no live runs: resuming is best effort, the hub keeps the real state. */
+/** A missing record holds no live runs; a corrupt one throws, naming the file to delete. */
 export function readLiveRuns(fs: FileSystemPort, path: string): LiveRun[] {
   const raw = fs.readText(path);
   if (raw === undefined) return [];
+  const corrupt = (why: string) => new Error(`the live-runs record ${path} is corrupt (${why}); delete it to reset`);
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isLiveRun).map(({ parent, cap }) => ({ parent, cap }));
-  } catch {
-    return [];
+    parsed = JSON.parse(raw);
+  } catch (cause) {
+    throw corrupt(messageOf(cause));
   }
+  if (!Array.isArray(parsed)) throw corrupt("not a JSON array");
+  const badIndex = parsed.findIndex((entry) => !isLiveRun(entry));
+  if (badIndex !== -1) throw corrupt(`bad entry ${JSON.stringify(parsed[badIndex])}`);
+  return parsed.filter(isLiveRun).map(({ parent, cap }) => ({ parent, cap }));
 }
 
 export function liveRunsStore(fs: FileSystemPort, path: string): LiveRunsStore {

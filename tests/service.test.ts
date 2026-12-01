@@ -8,7 +8,7 @@ import { liveRunsStore, readLiveRuns } from "../src/ui/liveRuns.js";
 const PATH = "/p/.sandcastle/.live-runs.json";
 
 describe("live runs record", () => {
-  it("adds, replaces and removes runs, and reads a broken file as none", () => {
+  it("adds, replaces and removes runs, and refuses a corrupt file by name", () => {
     const fs = new MemoryFileSystem();
     const store = liveRunsStore(fs, PATH);
     store.add({ parent: 16, cap: 2 });
@@ -18,7 +18,10 @@ describe("live runs record", () => {
     store.remove(40);
     expect(readLiveRuns(fs, PATH)).toEqual([{ parent: 16, cap: 3 }]);
     fs.writeText(PATH, "{not json");
-    expect(readLiveRuns(fs, PATH)).toEqual([]);
+    expect(() => readLiveRuns(fs, PATH)).toThrow(/live-runs record .*\.live-runs\.json is corrupt .*delete it to reset/);
+    fs.writeText(PATH, JSON.stringify([{ parent: 16, cap: 0 }]));
+    expect(() => readLiveRuns(fs, PATH)).toThrow(/bad entry/);
+    expect(() => store.add({ parent: 41, cap: 1 })).toThrow(/is corrupt/);
   });
 });
 

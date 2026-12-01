@@ -2,15 +2,21 @@ import { describe, expect, it } from "vitest";
 import type { DoctorVerdict } from "../src/engine/doctor.js";
 import { Engine, SPLIT_SETTLE_MS } from "../src/engine/engine.js";
 import { RecordingAdapters } from "../src/engine/fakes.js";
+import { OperatorError } from "../src/engine/operatorError.js";
 import { DEFAULT_RECOVERY } from "../src/engine/recovery.js";
 import { testItem, testModel } from "./fixtures.js";
 
 const START = 1_757_000_000_000;
 
-function doctoredRun() {
+function doctoredRun(reworkLimit?: number) {
   let now = START;
   const adapters = new RecordingAdapters();
-  const engine = new Engine(testModel([testItem(17, "api")]), adapters, { workerCap: 1, now: () => now, recovery: DEFAULT_RECOVERY });
+  const engine = new Engine(testModel([testItem(17, "api")]), adapters, {
+    workerCap: 1,
+    now: () => now,
+    recovery: DEFAULT_RECOVERY,
+    ...(reworkLimit === undefined ? {} : { reworkLimit }),
+  });
   engine.start();
   const item = () => engine.view()[0]!;
   const finish = (stage: string) => {
@@ -135,6 +141,46 @@ describe("the Doctor", () => {
 
     expect(run.item()).toMatchObject({ phase: "running", stage: "develop", reworkRound: 1 });
     expect(run.adapters.spawned.at(-1)?.rework?.briefs).toEqual([{ round: 1, source: "doctor", story: "split the 900-line file first" }]);
+  });
+
+  it("grants the extra rework round a brief needs after the rework limit", () => {
+    const run = doctoredRun(0);
+    run.finish("develop");
+    run.adapters.pending.splice(0);
+    run.engine.handleStageCompletion({ itemNumber: 17, stage: "simplify", outcome: "failure", rework: { source: "review", story: "still wrong" } });
+    expect(run.item()).toMatchObject({ phase: "waiting", waitReason: "doctor", failureKind: "rework-limit" });
+
+    run.verdict("simplify", { risk: "low", why: "w", action: "retry-with-brief", brief: "use the existing parser" });
+    expect(run.item()).toMatchObject({ phase: "running", stage: "develop", reworkRound: 1 });
+    expect(run.adapters.spawned.at(-1)?.rework?.briefs.at(-1)).toEqual({ round: 1, source: "doctor", story: "use the existing parser" });
+  });
+
+  it("refuses an operator retry while the Doctor is diagnosing", () => {
+    const run = doctoredRun();
+    run.failEmpty();
+    expect(() => run.engine.retryItem(17)).toThrow(OperatorError);
+    expect(() => run.engine.retryItem(17)).toThrow(/the Doctor is diagnosing #17/);
+    expect(run.item()).toMatchObject({ phase: "waiting", waitReason: "doctor" });
+    expect(run.adapters.pending).toEqual([]);
+  });
+
+  it("parks a split that matches no criterion line without opening a human step", () => {
+    const run = doctoredRun();
+    run.adapters.strippedLines = 0;
+    run.failEmpty();
+    run.verdict("develop", { risk: "medium", why: "w", action: "split", humanTitle: "T", humanBody: "B", strippedCriteria: ["not in the body"] });
+    expect(run.item()).toMatchObject({ phase: "parked", gate: "decision" });
+    expect(run.item().parkReason).toMatch(/matched no line of #17/);
+    expect(run.adapters.humanSteps).toEqual([]);
+  });
+
+  it("parks a split whose human step could not be opened, naming the stripped lines", () => {
+    const run = doctoredRun();
+    run.adapters.failSplit = new Error("gh: 502");
+    run.failEmpty();
+    run.verdict("develop", { risk: "medium", why: "w", action: "split", humanTitle: "T", humanBody: "B", strippedCriteria: ["a"] });
+    expect(run.item()).toMatchObject({ phase: "parked", gate: "decision" });
+    expect(run.item().parkReason).toMatch(/stripped 1 line\(s\) from #17 but could not open the human step "T"/);
   });
 
   it("parks with the Doctor's gate and question on escalate", () => {

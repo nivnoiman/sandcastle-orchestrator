@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Engine } from "../src/engine/engine.js";
 import { RecordingAdapters } from "../src/engine/fakes.js";
-import { DEFAULT_APPLIED_SENTINEL, spikeDefaultOf } from "../src/engine/spike.js";
+import { spikeDefaultOf } from "../src/engine/spike.js";
 import { parseSelfHealing } from "../src/project/selfHealingConfig.js";
 import { testItem, testModel } from "./fixtures.js";
 
@@ -32,7 +32,8 @@ function spikeRun(body: string, spikeDefaultAfterMs?: number) {
     engine.tick(now);
   };
   const phase = () => engine.view().find((view) => view.number === 17)!.phase;
-  return { adapters, advance, phase };
+  const poll = () => engine.applySnapshot(testModel([spike]));
+  return { adapters, advance, phase, poll };
 }
 
 describe("spike default", () => {
@@ -51,8 +52,31 @@ describe("spike default", () => {
     advance(HOUR);
     expect(phase()).not.toBe("held");
     expect(adapters.comments).toContainEqual({ itemNumber: 17, body: expect.stringContaining("Use SQLite.") });
-    expect(adapters.comments.at(-1)?.body).toContain(DEFAULT_APPLIED_SENTINEL);
+    expect(adapters.comments.at(-1)?.body).toContain("nobody answered within 2h");
     expect(adapters.spawned.some((request) => request.itemNumber === 17)).toBe(true);
+  });
+
+  it("keeps the deadline clock running across polls of a still-held spike", () => {
+    const { advance, phase, poll } = spikeRun(SPIKE_BODY);
+    for (let step = 0; step < 4; step += 1) {
+      advance(HOUR / 2);
+      poll();
+    }
+    expect(phase()).not.toBe("held");
+  });
+
+  it("keeps the spike held and the tick alive when admitting it fails, then admits it once the hub recovers", () => {
+    const { adapters, advance, phase } = spikeRun(SPIKE_BODY);
+    adapters.failSwap = new Error("gh: 502");
+    expect(() => advance(2 * HOUR)).not.toThrow();
+    advance(HOUR);
+    expect(phase()).toBe("held");
+    expect(adapters.comments).toEqual([]);
+    expect(adapters.warnings.filter((line) => line.includes("admitting it failed"))).toHaveLength(1);
+    adapters.failSwap = undefined;
+    advance(1000);
+    expect(phase()).not.toBe("held");
+    expect(adapters.comments).toHaveLength(1);
   });
 
   it("falls back to the global deadline, and never applies without one", () => {

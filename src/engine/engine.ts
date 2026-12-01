@@ -338,7 +338,9 @@ export class Engine {
     this.adoptPendingItems(nextByNumber);
     for (const state of this.statesByNumber()) {
       if (!PENDING_PHASES.includes(state.phase)) continue;
-      this.moveTo(state, this.initialPhase(state.item));
+      const phase = this.initialPhase(state.item);
+      if (phase !== state.phase) this.setPhase(state, phase);
+      this.reconcileLabel(state);
     }
     this.fillSlots();
   }
@@ -400,6 +402,9 @@ export class Engine {
 
   retryItem(itemNumber: number): void {
     const state = this.requireState(itemNumber);
+    if (state.phase === "waiting" && state.wait?.reason === "doctor") {
+      throw new OperatorError(`the Doctor is diagnosing #${itemNumber} — wait for its verdict`);
+    }
     if (state.phase === "waiting") {
       const released = this.runHold.release();
       if (released) {
@@ -694,8 +699,14 @@ export class Engine {
       if (!spike) continue;
       const afterMs = spike.afterMs ?? this.spikeDefaultAfterMs;
       if (afterMs === undefined || nowMs < state.phaseSince + afterMs) continue;
+      try {
+        this.adapters.gh.swapLabels(state.item.number, "ready-for-human", "ready-for-agent");
+      } catch (cause) {
+        this.warn(state, "spike-default-label", `the spike's deadline passed but admitting it failed; retrying next tick: ${messageOf(cause)}`);
+        continue;
+      }
+      state.warned = undefined;
       this.commentQuietly(state, defaultAppliedComment(spike.decision, afterMs), "the spike default");
-      this.adapters.gh.swapLabels(state.item.number, "ready-for-human", "ready-for-agent");
       this.adapters.ui.note(state.item.number, "nobody answered the spike in time — applied its stated default and admitted it");
       state.item = { ...state.item, admission: "queued" };
       this.moveTo(state, this.initialPhase(state.item));
@@ -805,6 +816,7 @@ export class Engine {
         return;
       case "retry-with-brief":
         state.failureKind = undefined;
+        state.reworkLimit = Math.max(state.reworkLimit, state.reworkRound + 1);
         this.sendBackToDevelop(state, { source: "doctor", story: verdict.brief });
         return;
       case "apply-default":
@@ -825,6 +837,18 @@ export class Engine {
 
   private splitHumanStep(state: ItemState, doctorCase: DoctorCase, verdict: Extract<DoctorVerdict, { action: "split" }>): void {
     const itemNumber = state.item.number;
+    let stripped: number;
+    try {
+      stripped = this.adapters.gh.stripCriteria(itemNumber, verdict.strippedCriteria);
+    } catch (cause) {
+      this.park(state, `${doctorCase.reason} — the Doctor's split failed`, joinDetail(messageOf(cause), doctorCase.detail), doctorCase.kind, "decision");
+      return;
+    }
+    if (stripped === 0) {
+      const lines = verdict.strippedCriteria.map((line) => `- ${line}`).join("\n");
+      this.park(state, `${doctorCase.reason} — the Doctor's split matched no line of #${itemNumber}`, joinDetail(lines, doctorCase.detail), doctorCase.kind, "decision");
+      return;
+    }
     try {
       const step = this.adapters.gh.createHumanStep({
         parentNumber: this.parentNumber,
@@ -832,10 +856,10 @@ export class Engine {
         title: verdict.humanTitle,
         body: `${verdict.humanBody}\n\nSplit off #${itemNumber} by the sandcastle Doctor: only a human can do this step.`,
       });
-      const stripped = this.adapters.gh.stripCriteria(itemNumber, verdict.strippedCriteria);
       this.adapters.ui.note(itemNumber, `Doctor split the human step into #${step} and stripped ${stripped} line(s) from #${itemNumber}; retrying the rest`);
     } catch (cause) {
-      this.park(state, `${doctorCase.reason} — the Doctor's split failed`, joinDetail(messageOf(cause), doctorCase.detail), doctorCase.kind, "decision");
+      const reason = `${doctorCase.reason} — the Doctor stripped ${stripped} line(s) from #${itemNumber} but could not open the human step "${verdict.humanTitle}"`;
+      this.park(state, reason, joinDetail(messageOf(cause), doctorCase.detail), doctorCase.kind, "decision");
       return;
     }
     state.failureKind = undefined;

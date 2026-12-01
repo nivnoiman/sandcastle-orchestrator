@@ -54,6 +54,17 @@ describe("Doctor split", () => {
     expect(gh.stripCriteria(17, ["no such line"])).toBe(0);
     expect(runner.findAll("issue edit")).toHaveLength(1);
   });
+
+  it("fails fast on an empty or bodiless issue view instead of stripping nothing", () => {
+    const empty = harness();
+    empty.runner.respond("--json body", "");
+    expect(() => empty.gh.stripCriteria(17, ["x"])).toThrow(/gh issue view #17 gave no readable body/);
+
+    const bodiless = harness();
+    bodiless.runner.respond("--json body", JSON.stringify({ title: "t" }));
+    expect(() => bodiless.gh.stripCriteria(17, ["x"])).toThrow(/no body field/);
+    expect(bodiless.runner.findAll("issue edit")).toHaveLength(0);
+  });
 });
 
 describe("setStageLabel", () => {

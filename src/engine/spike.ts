@@ -1,5 +1,4 @@
 export const SPIKE_DEFAULT_HEADING = "Default if unanswered";
-export const DEFAULT_APPLIED_SENTINEL = "<!-- sandcastle:default-applied -->";
 
 export const HOUR_MS = 3_600_000;
 const UNIT_MS = { m: 60_000, h: HOUR_MS, d: 24 * HOUR_MS } as const;
@@ -32,11 +31,5 @@ function defaultAfterMs(body: string): number | undefined {
 
 export function defaultAppliedComment(decision: string, afterMs: number): string {
   const hours = Math.round((afterMs / HOUR_MS) * 10) / 10;
-  return [
-    `sandcastle applied the spike's default — nobody answered within ${hours}h:`,
-    "",
-    decision,
-    "",
-    DEFAULT_APPLIED_SENTINEL,
-  ].join("\n");
+  return [`sandcastle applied the spike's default — nobody answered within ${hours}h:`, "", decision].join("\n");
 }
