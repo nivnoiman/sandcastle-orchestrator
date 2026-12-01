@@ -73,7 +73,7 @@ export class CommandTimeoutError extends CommandFailure {
 }
 
 function timedOut(cause: unknown): boolean {
-  return typeof cause === "object" && cause !== null && (cause as { code?: unknown }).code === "ETIMEDOUT";
+  return typeof cause === "object" && cause !== null && "code" in cause && cause.code === "ETIMEDOUT";
 }
 
 export class AgentIdleTimeoutError extends Error {

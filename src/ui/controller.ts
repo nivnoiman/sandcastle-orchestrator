@@ -447,9 +447,10 @@ export class UiController {
 
   private settleSlot(slot: ParentRunSlot, failure: string | undefined): void {
     slot.markSettled();
+    const relaunchWanted = this.relaunchOnSettle.delete(slot.parentNumber);
     if (!this.slots.isCurrent(slot)) return;
     if (failure) this.noteFor(slot.parentNumber)("warn", undefined, `the run ended with an error: ${failure}`);
-    if (this.relaunchOnSettle.delete(slot.parentNumber)) this.relaunch(slot);
+    if (relaunchWanted) this.relaunch(slot);
     void this.startQueued();
     this.publish();
   }

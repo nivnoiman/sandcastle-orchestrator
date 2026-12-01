@@ -269,11 +269,13 @@ export function loadOrchestratorConfig(
 
 export type AgentAuthMode = "token" | "api-key" | "host-login";
 
-export const SECRET_FIELDS = ["ghToken", "anthropicApiKey", "claudeOauthToken", "codexApiKey", "cursorApiKey"] as const;
-
 /** Copies the credentials of a freshly read config onto a live one; containers started afterwards use them. */
 export function copySecrets(from: OrchestratorConfig, into: OrchestratorConfig): void {
-  for (const field of SECRET_FIELDS) Object.assign(into, { [field]: from[field] });
+  into.ghToken = from.ghToken;
+  into.anthropicApiKey = from.anthropicApiKey;
+  into.claudeOauthToken = from.claudeOauthToken;
+  into.codexApiKey = from.codexApiKey;
+  into.cursorApiKey = from.cursorApiKey;
 }
 
 export interface SecretsReload {
