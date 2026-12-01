@@ -155,8 +155,9 @@ function bootPlane(options: ControlPlaneOptions, deps: ControlPlaneDeps, globalC
       reloadSecrets: () => {
         const fresh = deps.loadConfig();
         for (const target of [config, ...configs]) copySecrets(fresh, target);
-        log(`[secrets] re-read .env.orchestrator — agent auth ${secretsSummary(fresh).agentAuth}`);
-        return secretsSummary(fresh);
+        const summary = secretsSummary(fresh);
+        log(`[secrets] re-read .env.orchestrator — agent auth ${summary.agentAuth}`);
+        return summary;
       },
     };
     return { plane, engines, configs, leases: 0, teardown };

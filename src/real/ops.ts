@@ -182,11 +182,11 @@ export function statusReport(state: UiState, options: StatusOptions = {}): Recor
   };
 }
 
-const ITEM_NUMBER = /^#?([1-9]\d*)$/;
+const POSITIVE_INTEGER = /^[1-9]\d*$/;
 
 function onlyItemNumber(only: string | undefined): number | undefined {
-  const match = ITEM_NUMBER.exec(only?.trim() ?? "");
-  return match ? Number(match[1]) : undefined;
+  const digits = only?.trim().replace(/^#/, "") ?? "";
+  return POSITIVE_INTEGER.test(digits) ? Number(digits) : undefined;
 }
 
 function parkedItemNumber(state: UiState, itemNumber: number, parent: number | undefined): number[] {
@@ -280,8 +280,6 @@ export function finishReport(state: UiState, parent?: number): FinishReport {
   if (run.polish.phase === "running") return { ...report, error: "polish is still running" };
   return { ...report, ok: true };
 }
-
-const POSITIVE_INTEGER = /^[1-9]\d*$/;
 
 /** `cap <N>`: one positive integer; a second positional is almost always a parent that belongs in `--parent=`. */
 export function capValue(positionals: readonly string[]): number {

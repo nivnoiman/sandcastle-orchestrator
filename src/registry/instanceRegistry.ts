@@ -100,7 +100,7 @@ export function createInstanceRegistry(options: InstanceRegistryOptions = {}): I
   const file = join(dir, REGISTRY_FILE);
   const isAlive = options.isAlive ?? processIsAlive;
   const now = options.now ?? (() => new Date());
-  const bootTime = options.bootTime ?? (() => currentBootTime());
+  const bootTime = options.bootTime ?? currentBootTime;
 
   function read(): RegistryEntry[] {
     let text: string;

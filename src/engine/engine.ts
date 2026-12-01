@@ -716,13 +716,13 @@ export class Engine {
   }
 
   private adoptParkedItem(state: ItemState, nextItem: WorkItem): void {
-    const keepsRepo = state.branchCreated && nextItem.repo !== state.item.repo;
-    if (keepsRepo) {
+    if (state.branchCreated && nextItem.repo !== state.item.repo) {
       this.warn(state, "changed:repo", `changed repo while parked; sandcastle keeps ${state.item.repo}, where its branch lives`);
-    } else {
-      state.warned = undefined;
+      state.item = { ...nextItem, repo: state.item.repo };
+      return;
     }
-    state.item = keepsRepo ? { ...nextItem, repo: state.item.repo } : nextItem;
+    state.warned = undefined;
+    state.item = nextItem;
     if (!state.branchCreated) state.branch = itemBranch(nextItem);
   }
 

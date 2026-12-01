@@ -92,10 +92,7 @@ function planLock(deps: ResetDeps): LockPlan {
   const raw = deps.fs.readText(path);
   if (raw === undefined) return { path, reclaim: false, pid: undefined };
   const pid = parsePid(raw);
-  const holder = parseLockHolder(raw);
-  const bootTime = deps.bootTime ?? currentBootTime();
-  const alive = holder ? holderIsAlive(holder, deps.isAlive, bootTime) : pid !== undefined && deps.isAlive(pid);
-  if (pid !== undefined && alive) {
+  if (pid !== undefined && holderIsAlive(parseLockHolder(raw) ?? { pid }, deps.isAlive, deps.bootTime ?? currentBootTime())) {
     throw new OperatorError(
       `a sandcastle orchestrator is still running (pid ${pid}) — stop it before resetting, or reset would garbage-collect its containers`,
     );

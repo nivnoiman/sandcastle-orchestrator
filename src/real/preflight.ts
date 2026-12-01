@@ -129,10 +129,12 @@ export async function runPreflight(deps: PreflightDeps): Promise<PreflightReport
   const repos = activeRepos(model);
   const checks: PreflightCheck[] = [];
 
-  const record = async (name: string, work: () => string | Promise<string>): Promise<void> => {
-    const result = await check(name, work);
+  const pushCheck = (result: PreflightCheck): void => {
     checks.push(result);
     log(preflightLine(result));
+  };
+  const record = async (name: string, work: () => string | Promise<string>): Promise<void> => {
+    pushCheck(await check(name, work));
   };
 
   await record("claude home", () => {
@@ -238,9 +240,7 @@ export async function runPreflight(deps: PreflightDeps): Promise<PreflightReport
     return `${hosts.join(", ")} answer over IPv4 from inside ${config.imageTag}`;
   });
 
-  const modeCheck = agentAuthModeCheck(config);
-  checks.push(modeCheck);
-  log(preflightLine(modeCheck));
+  pushCheck(agentAuthModeCheck(config));
 
   await record("agent auth", async () => {
     const probe = deps.probe ?? ((): Promise<AuthProbeResult> => probeAgentAuth({ runner, fs, layout, config, log }));
