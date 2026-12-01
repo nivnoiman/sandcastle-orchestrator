@@ -85,7 +85,7 @@ describe("engine recovery", () => {
 
     expect(run.item()).toMatchObject({ phase: "parked", failureKind: "idle-timeout", gate: "budget-exhausted" });
     const ledger = run.engine.recoveryView().ledger.map((entry) => `${entry.action}:${entry.attempt}`);
-    expect(ledger).toEqual(["retry:1", "retry:2"]);
+    expect(ledger).toEqual(["retry:1", "retry:2", "park:2"]);
   });
 
   it("lowers the worker cap by one for half an hour without stacking", () => {
@@ -128,6 +128,23 @@ describe("engine recovery", () => {
     expect(run.item()).toMatchObject({ phase: "waiting", waitReason: "recovery", failureKind: "flake", reworkRound: 0 });
     run.advance(MINUTE);
     expect(run.item()).toMatchObject({ phase: "running", stage: "verify" });
+  });
+
+  it("reworks a flake like before when self-healing is off", () => {
+    const run = recoveringRun();
+    run.engine.setRecoveryEnabled(false);
+    run.engine.start();
+    for (const stage of ["develop", "simplify", "review"]) run.engine.handleStageCompletion({ itemNumber: 17, stage, outcome: "success" });
+    run.adapters.pending.splice(0);
+    run.engine.handleStageCompletion({
+      itemNumber: 17,
+      stage: "verify",
+      outcome: "failure",
+      failureKind: "flake",
+      rework: { source: "verify", story: "checks red" },
+    });
+
+    expect(run.item()).toMatchObject({ phase: "running", stage: "develop", reworkRound: 1 });
   });
 
   it("stops retrying once the run budget is spent", () => {

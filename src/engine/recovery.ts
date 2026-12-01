@@ -72,8 +72,7 @@ export function resolvePolicies(overrides: PolicyOverrides = {}): Record<Failure
 }
 
 function backoffAt(policy: RecoveryPolicy, attempts: number): number {
-  if (policy.backoffMs.length === 0) return 0;
-  return policy.backoffMs[Math.min(attempts, policy.backoffMs.length - 1)]!;
+  return policy.backoffMs[Math.min(attempts, policy.backoffMs.length - 1)] ?? 0;
 }
 
 export function decide(policy: RecoveryPolicy, history: RecoveryHistory, budgetLeft: number): RecoveryDecision {
@@ -104,9 +103,10 @@ export function recoverySentinel(kind: FailureKind, attempt: number): string {
   return `<!-- sandcastle:recovery kind=${kind} n=${attempt} -->`;
 }
 
-/** When a retry fires, as prose: "now" or "in Nm". */
+/** When a retry fires, as prose: "now", "in Ns" or "in Nm". */
 export function minutesText(ms: number): string {
   if (ms === 0) return "now";
+  if (ms < MINUTE) return `in ${Math.ceil(ms / 1000)}s`;
   return `in ${Math.round(ms / MINUTE)}m`;
 }
 

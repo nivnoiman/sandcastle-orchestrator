@@ -817,18 +817,19 @@ export class DockerSandboxRunner implements SandboxRunner {
     rework: (failure: CheckFailure, subjects: readonly string[]) => ReworkRequest,
   ): StageResult {
     if (!this.isReworkableRed(cause, attempt)) throw cause;
-    const flake = this.flakeResult(request, what, cause);
-    if (flake) return flake;
     const worktree = this.requireWorktree(request.repo, request.branch);
     const subjects = commitSubjectsAhead(this.deps.runner, worktree, request.integrationBranch);
+    const flake = this.flakeResult(request, what, cause);
+    if (flake) return { ...flake, rework: rework(cause, subjects) };
     this.deps.warn(request.itemNumber, `${what} red — sending it back to develop: ${cause.message.slice(0, 300)}`);
     return { outcome: "failure", detail: this.describe(cause), rework: rework(cause, subjects) };
   }
 
+  /** A red check on a known flake; it carries the rework too, so the engine reworks it when self-healing is off. */
   private flakeResult(request: { itemNumber: number; repo: TargetRepo }, what: string, cause: CheckFailure): StageResult | undefined {
     const signature = flakeSignature(`${cause.message}\n${cause.outputTail}`, this.deps.config.flakeSignatures[request.repo] ?? []);
     if (!signature) return undefined;
-    this.deps.warn(request.itemNumber, `${what} red on a known flake (${signature.slice(0, 120)}) — retrying instead of reworking`);
+    this.deps.warn(request.itemNumber, `${what} red on a known flake (${signature.slice(0, 120)}) — retried rather than reworked while self-healing is on`);
     return { outcome: "failure", detail: this.describe(cause), failureKind: "flake" };
   }
 

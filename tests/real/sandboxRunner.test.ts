@@ -1113,7 +1113,7 @@ describe("verify gate", () => {
     sandbox.runChecks(VERIFY);
     const result = await completion;
     expect(result).toMatchObject({ outcome: "failure", failureKind: "flake" });
-    expect(result.rework).toBeUndefined();
+    expect(result.rework?.source).toBe("verify");
     expect(warnings.join()).toMatch(/known flake \(Exceeded timeout of 5000 ms\)/);
   });
 

@@ -342,7 +342,7 @@ export class Engine {
     this.freeSlot();
     if (completion.outcome === "waiting") {
       this.hold(state, completion);
-    } else if (completion.outcome === "failure" && completion.rework) {
+    } else if (completion.outcome === "failure" && completion.rework && !this.retriesFlake(completion)) {
       this.sendBackToDevelop(state, completion.rework);
     } else if (completion.outcome === "failure") {
       this.recover(
@@ -692,14 +692,15 @@ export class Engine {
       return;
     }
     if (decision.kind === "doctor") {
-      this.consultDoctor(state, reason, detail, kind);
+      this.consultDoctor(state, reason, detail, kind, history.attempts);
       return;
     }
     this.record(state, kind, "park", history.attempts, reason);
     this.park(state, reason, detail, kind, decision.gate);
   }
 
-  private consultDoctor(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind): void {
+  private consultDoctor(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind, attempts: number): void {
+    this.record(state, kind, "park", attempts, reason);
     this.park(state, reason, detail, kind, "budget-exhausted");
   }
 
@@ -737,9 +738,10 @@ export class Engine {
   }
 
   private lowerCap(): void {
+    if (this.workerCap <= 1) return;
     const lowered = this.capLowered();
     this.capLoweredUntil = this.clock() + LOWER_CAP_MS;
-    if (lowered || this.workerCap <= 1) return;
+    if (lowered) return;
     this.adapters.ui.note(undefined, `worker cap lowered to ${this.workerCap - 1} for ${LOWER_CAP_MS / MINUTE}m to ease the load`);
   }
 
@@ -1181,6 +1183,10 @@ export class Engine {
   private failureReason(state: ItemState, stage: StageName): string {
     if (stage !== "verify" || state.conflictFiles.length === 0) return stageFailureReason(stage);
     return `verify gate red — the merge conflict with ${this.integrationBranch} survived the resolve pass`;
+  }
+
+  private retriesFlake(completion: StageCompletion): boolean {
+    return this.recoveryOn && completion.failureKind === "flake";
   }
 
   private survivedConflictKind(state: ItemState, stage: StageName): FailureKind | undefined {
