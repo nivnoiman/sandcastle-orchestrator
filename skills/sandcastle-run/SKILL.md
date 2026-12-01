@@ -12,7 +12,7 @@ sandcastle dashboard --detach [--open]       # all Projects in one tab (127.0.0.
 sandcastle validate <parent>                 # run model: queued, held, edges
 sandcastle preflight <parent>                # every start-time check, no lock taken
 sandcastle launch <parent>... --cap=N        # starts the Project Server if down; several parents = queued
-sandcastle wait [--ignore=#,#]              # block until a human gate (exit 10), all settled (exit 0) or timeout (exit 2)
+sandcastle wait [--ignore=#,#]               # block until a human gate (exit 10), all settled (exit 0) or timeout (exit 2)
 sandcastle status [--items] [--parent=N]     # phases, hold, stalled, quiet, waiting, parked, feed
 sandcastle logs <item> [stage]               # tail the newest recorded attempt
 sandcastle recheck-auth [--parent=N]         # after the Operator re-logged in: probe credentials now, lift the auth Hold

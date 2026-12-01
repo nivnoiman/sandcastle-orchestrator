@@ -89,13 +89,19 @@ function queryText(request: Request, name: string): string | undefined {
   return value;
 }
 
-function waitRequest(request: Request): { query: WaitQuery; timeoutMs: number } {
+interface WaitRequest {
+  query: WaitQuery;
+  timeoutMs: number;
+}
+
+function waitRequest(request: Request): WaitRequest {
   const until = queryText(request, "until") ?? "attention";
   if (!isWaitUntil(until)) throw new BadRequest(`until must be one of ${WAIT_UNTILS.join(", ")}, got ${JSON.stringify(until)}`);
   const timeoutMs = optionalInteger(queryText(request, "timeoutMs"), "timeoutMs") ?? WAIT_TIMEOUT_MAX_MS;
   if (timeoutMs > WAIT_TIMEOUT_MAX_MS) throw new BadRequest(`timeoutMs must be at most ${WAIT_TIMEOUT_MAX_MS}, got ${timeoutMs}`);
   const ignoreText = queryText(request, "ignore") ?? "";
-  const ignore = new Set(ignoreText.split(",").filter((part) => part.trim() !== "").map((part) => requiredInteger(part.trim(), "ignore")));
+  const ignoreParts = ignoreText.split(",").map((part) => part.trim()).filter((part) => part !== "");
+  const ignore = new Set(ignoreParts.map((part) => requiredInteger(part, "ignore")));
   return { query: { until, parent: optionalInteger(queryText(request, "parent"), "parent"), ignore }, timeoutMs };
 }
 
@@ -206,7 +212,7 @@ export function createUiApp(controller: UiController, instance?: InstanceInfo, p
   });
 
   app.get("/api/wait", (request, response) => {
-    let wait: { query: WaitQuery; timeoutMs: number };
+    let wait: WaitRequest;
     try {
       wait = waitRequest(request);
     } catch (cause) {
@@ -223,6 +229,7 @@ export function createUiApp(controller: UiController, instance?: InstanceInfo, p
     response.flushHeaders();
     let settled = false;
     const stop = (): void => {
+      if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearInterval(heartbeat);
@@ -240,9 +247,7 @@ export function createUiApp(controller: UiController, instance?: InstanceInfo, p
     });
     const timer = setTimeout(() => finish(timeoutEvent(controller.state(), query.parent)), timeoutMs);
     const heartbeat = setInterval(() => response.write(" "), WAIT_HEARTBEAT_MS);
-    response.on("close", () => {
-      if (!settled) stop();
-    });
+    response.on("close", stop);
   });
 
   app.post("/api/run", (request, response) => {
