@@ -141,8 +141,6 @@ A multi-repo example with a compose verify environment is in [`examples/demo/.sa
 | `ui.port` | `7777` | Control plane port for this project |
 | `agents` | `{ "default": "claude" }` | Which agent CLI runs each stage, see [Agent providers](#agent-providers) |
 | `stages` | `["develop", "simplify", "review", "verify"]` | The per-item stage chain, see [Stages](#stages) |
-| `toolTimeoutSeconds` | `3600` | Claude Code's Bash tool timeout inside agent containers, separate from the idle timeout |
-| `stageWallClockSeconds` | `10800` | Hard stop for one agent or check command, however busy it looks |
 | `recovery` | `{ "enabled": true }` | Self-healing ([ADR 0005](docs/adr/0005-self-healing-engine.md)): `enabled` (the kill switch), `runBudget` (default 4 × items), `policies.<failure kind>` overrides `retries`, `backoffMs`, `adjust`, `then` |
 | `flakeSignatures.<repo>` | none | Regexes whose match in a red check's output marks a flake: retried, not reworked |
 | `spikeDefaultAfterHours` | none | How long a held spike waits for an answer before its `## Default if unanswered` applies. A ticket's `default_after: <N>h` wins. |
