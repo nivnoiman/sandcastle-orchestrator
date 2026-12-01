@@ -116,6 +116,7 @@ export class UiController {
   private readonly added = new Map<number, ParentSummary>();
   private readonly startingFromQueue = new Set<number>();
   private readonly removedWhileStarting = new Set<number>();
+  private readonly relaunchOnSettle = new Set<number>();
   private authRecheck: Promise<AuthRecheck> | undefined;
   private authRecheckError: string | undefined;
 
@@ -437,6 +438,7 @@ export class UiController {
     slot.markSettled();
     if (!this.slots.isCurrent(slot)) return;
     if (failure) this.noteFor(slot.parentNumber)("warn", undefined, `the run ended with an error: ${failure}`);
+    if (this.relaunchOnSettle.delete(slot.parentNumber)) this.relaunch(slot);
     void this.startQueued();
     this.publish();
   }
@@ -592,8 +594,31 @@ export class UiController {
   }
 
   retryItem(itemNumber: number): void {
-    this.slots.requireForItem(itemNumber).engine.retryItem(itemNumber);
+    const slot = this.slots.requireForItem(itemNumber);
+    slot.engine.retryItem(itemNumber);
+    if (slot.ended()) this.relaunchEnded(slot, itemNumber);
     this.publish();
+  }
+
+  private relaunchEnded(slot: ParentRunSlot, itemNumber: number): void {
+    const parent = slot.parentNumber;
+    if (slot.settled()) {
+      this.noteFor(parent)("note", itemNumber, `re-queued after #${parent}'s run ended — starting #${parent} again to pick it up`);
+      this.relaunch(slot);
+      return;
+    }
+    this.relaunchOnSettle.add(parent);
+    this.noteFor(parent)("note", itemNumber, `re-queued while #${parent} is stopping — #${parent} starts again once it settles`);
+  }
+
+  private relaunch(slot: ParentRunSlot): void {
+    const parent = slot.parentNumber;
+    const cap = slot.engine.cap();
+    const started = this.startRefusal() === undefined ? this.startRun({ parent, cap }) : this.queueRuns([parent], cap);
+    started.catch((cause: unknown) => {
+      this.noteFor(parent)("warn", undefined, `#${parent} could not start again: ${messageOf(cause)}`);
+      this.publish();
+    });
   }
 
   commentItem(itemNumber: number, body: string): void {
