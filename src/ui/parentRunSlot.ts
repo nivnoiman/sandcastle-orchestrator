@@ -216,6 +216,10 @@ export class ParentRunSlots {
     return slot !== undefined && !slot.settled();
   }
 
+  startingParents(): number[] {
+    return [...this.starting];
+  }
+
   anyLive(): boolean {
     if (this.starting.size > 0) return true;
     return this.all().some((slot) => !slot.settled());

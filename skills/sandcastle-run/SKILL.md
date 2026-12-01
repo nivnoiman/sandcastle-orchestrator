@@ -40,14 +40,16 @@ sandcastle enqueue | queue | pause | resume | stop <parent> | cap <N>
 
 4. **Launch.** `sandcastle launch <parent> --cap=N`. Run Cap 2 is usual; 1 when the usage window is nearly spent. Idempotent: an in-flight Run is reported, not duplicated. Several parents: `launch <a> <b>` queues them; the next starts when the one before it has settled.
 5. **Open the Board View.** `sandcastle dashboard --open [--run=N]` from the project root. It opens the browser on this Project (and Run) once it is a Known Project. Tell the Operator it is open.
-6. **Wait, don't poll.** Loop on `sandcastle wait`. It blocks (default 9 minutes, inside one tool call) and wakes only when something needs you. The self-healing engine retries, consults the Doctor and recovers most failures on its own, so a quiet wait is the normal case.
+6. **Wait, don't poll.** Loop on `sandcastle wait`. It blocks (default 9 minutes) and wakes only when something needs you. Give the shell tool call a 10-minute timeout (Claude Code Bash: `timeout: 600000`); if your tool caps a call lower, pass `--timeoutMs=<a minute under that cap>`. The self-healing engine retries, consults the Doctor and recovers most failures on its own, so a quiet wait is the normal case.
 
    | exit | `event` | you |
    |---|---|---|
    | 2 | `timeout` | nothing needs you. Wait again. Every few waits, glance at `sandcastle status` for a Hold or a Quiet Item worth one line to the Operator. |
    | 10 | `gate` | `items` lists every gated park: `number`, `gate`, `question`. Act on each (Human gates, below), report, then wait again with `--ignore=<the numbers you reported and could not resolve>` so the same gate does not wake you twice. |
-   | 0 | `complete` | every Run settled and the queue is empty. Go to Finish. |
-   | 1 | `ok: false` | the control plane is unreachable: Needs Attention 9. |
+   | 0 | `complete` | every Run settled (Feature Verify and polish included) and the queue is empty. Any `items` are gated parks left on a stopped Run: report them. Go to Finish. |
+   | 1 | `ok: false` | read `error`: no control plane answering is Needs Attention 9; anything else (a bad flag, an unknown `--parent`) is your call to fix. |
+
+   Exit 2 without a JSON `event` is not a timeout: this `sandcastle` has no `wait` command. Tell the Operator to update sandcastle and fall back to polling `sandcastle status` every few minutes.
 
 7. **Act, then report** in one or two lines per event (below). Never narrate a timeout.
 8. **Finish.** On `complete`, run `sandcastle finish`. Green means the integration pull requests are open.

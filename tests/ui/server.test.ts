@@ -798,6 +798,7 @@ describe("waiting for attention over http", () => {
     const { get } = await boot();
     expect((await get("/api/wait?until=forever")).status).toBe(400);
     expect((await get("/api/wait?timeoutMs=1500001")).status).toBe(400);
+    expect((await get("/api/wait?parent=99")).status).toBe(400);
   });
 
   it("answers complete at once when nothing is in flight", async () => {
@@ -821,8 +822,20 @@ describe("waiting for attention over http", () => {
     const parked = { ...run.items[0]!, phase: "parked" as const, gate: "decision" as const, parkReason: "which store?" };
     const gated = { ...current, runs: [{ ...run, items: [parked, ...run.items.slice(1)] }] };
     const query = { until: "attention" as const, parent: undefined, ignore: new Set<number>() };
-    expect(waitEvent(gated, query)).toEqual({ event: "gate", items: [{ number: parked.number, parent: 16, gate: "decision", question: "which store?" }] });
-    expect(waitEvent(gated, { ...query, ignore: new Set([parked.number]) })).toBeUndefined();
-    expect(waitEvent(gated, { ...query, until: "complete" })).toBeUndefined();
+    expect(waitEvent(gated, query, [])).toEqual({ event: "gate", items: [{ number: parked.number, parent: 16, gate: "decision", question: "which store?" }] });
+    expect(waitEvent(gated, { ...query, ignore: new Set([parked.number]) }, [])).toBeUndefined();
+    expect(waitEvent(gated, { ...query, until: "complete" }, [])).toBeUndefined();
+  });
+
+  it("is not complete while Feature Verify or polish still runs, or while a queued run is opening", async () => {
+    const { state } = await bootRunning();
+    const current = await state();
+    const run = current.runs[0]!;
+    const query = { until: "complete" as const, parent: undefined, ignore: new Set<number>() };
+    const verifying = { ...current, queue: [], runs: [{ ...run, complete: true, settled: false }] };
+    expect(waitEvent(verifying, query, [])).toBeUndefined();
+    const settled = { ...verifying, runs: [{ ...run, complete: true, settled: true }] };
+    expect(waitEvent(settled, query, [17])).toBeUndefined();
+    expect(waitEvent(settled, query, [])).toEqual({ event: "complete", items: [] });
   });
 });

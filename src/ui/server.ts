@@ -13,6 +13,7 @@ import { mountStagesRoutes, type StagesRouteDeps } from "./stagesRoutes.js";
 import { mountChangesRoutes } from "./changesRoutes.js";
 import { mountSummaryRoutes } from "./summaryRoutes.js";
 import type { ChangesSource } from "./changes/source.js";
+import type { UiState } from "./state.js";
 import { isWaitUntil, timeoutEvent, WAIT_TIMEOUT_MAX_MS, WAIT_UNTILS, waitEvent, type WaitEvent, type WaitQuery } from "./waitEvent.js";
 
 export const PAGE_FILE = join(import.meta.dirname, "page.html");
@@ -103,6 +104,13 @@ function waitRequest(request: Request): WaitRequest {
   const ignoreParts = ignoreText.split(",").map((part) => part.trim()).filter((part) => part !== "");
   const ignore = new Set(ignoreParts.map((part) => requiredInteger(part, "ignore")));
   return { query: { until, parent: optionalInteger(queryText(request, "parent"), "parent"), ignore }, timeoutMs };
+}
+
+function requireKnownParent(state: UiState, starting: readonly number[], parent: number | undefined): void {
+  if (parent === undefined) return;
+  const known = [...state.runs.map((run) => run.parent.number), ...state.queue, ...starting];
+  if (known.includes(parent)) return;
+  throw new BadRequest(`#${parent} is not a run or queued on this control plane`);
 }
 
 function send(response: Response, run: () => unknown): void {
@@ -213,14 +221,17 @@ export function createUiApp(controller: UiController, instance?: InstanceInfo, p
 
   app.get("/api/wait", (request, response) => {
     let wait: WaitRequest;
+    const current = controller.state();
+    const starting = controller.startingParents();
     try {
       wait = waitRequest(request);
+      requireKnownParent(current, starting, wait.query.parent);
     } catch (cause) {
       fail(response, cause);
       return;
     }
     const { query, timeoutMs } = wait;
-    const now = waitEvent(controller.state(), query);
+    const now = waitEvent(current, query, starting);
     if (now) {
       response.json(now);
       return;
@@ -242,7 +253,7 @@ export function createUiApp(controller: UiController, instance?: InstanceInfo, p
     };
     const unsubscribe = controller.subscribe((event) => {
       if (event.kind !== "state") return;
-      const woke = waitEvent(event.state, query);
+      const woke = waitEvent(event.state, query, controller.startingParents());
       if (woke) finish(woke);
     });
     const timer = setTimeout(() => finish(timeoutEvent(controller.state(), query.parent)), timeoutMs);

@@ -21,6 +21,13 @@ export interface WaitEvent {
 
 export const WAIT_EXIT_CODES: Readonly<Record<WaitEvent["event"], number>> = { complete: 0, gate: 10, timeout: 2 };
 
+/** `sandcastle wait`'s exit code for an answer from `/api/wait`; throws on anything but a known event. */
+export function waitExitCode(event: unknown): number {
+  const known = Object.entries(WAIT_EXIT_CODES).find(([name]) => name === event);
+  if (known === undefined) throw new Error(`/api/wait answered an unknown event ${JSON.stringify(event)}`);
+  return known[1];
+}
+
 export interface WaitQuery {
   until: WaitUntil;
   /** Only this run; every run on the control plane when undefined. */
@@ -47,16 +54,20 @@ export function gatedItems(state: UiState, parent: number | undefined): GatedIte
   );
 }
 
-/** Nothing left to start or advance: every run complete or ended, and the queue empty. */
-export function allSettled(state: UiState, parent: number | undefined): boolean {
-  const queued = parent === undefined ? state.queue.length > 0 : state.queue.includes(parent);
-  return !queued && runsOf(state, parent).every((run) => run.complete || run.settled);
+/**
+ * Nothing left to start or advance: every run settled (Feature Verify and polish included, or stopped),
+ * nothing queued and nothing still opening (`starting`: parents taken off the queue whose run is not in `state.runs` yet).
+ */
+export function allSettled(state: UiState, parent: number | undefined, starting: readonly number[]): boolean {
+  const pending = [...state.queue, ...starting];
+  const waiting = parent === undefined ? pending.length > 0 : pending.includes(parent);
+  return !waiting && runsOf(state, parent).every((run) => run.settled);
 }
 
 /** The event a waiting caller should wake for now, or undefined to keep waiting. */
-export function waitEvent(state: UiState, query: WaitQuery): WaitEvent | undefined {
+export function waitEvent(state: UiState, query: WaitQuery, starting: readonly number[]): WaitEvent | undefined {
   const gates = gatedItems(state, query.parent);
-  if (allSettled(state, query.parent)) return { event: "complete", items: gates };
+  if (allSettled(state, query.parent, starting)) return { event: "complete", items: gates };
   if (query.until !== "attention") return undefined;
   const fresh = gates.filter((item) => !query.ignore.has(item.number));
   return fresh.length > 0 ? { event: "gate", items: gates } : undefined;

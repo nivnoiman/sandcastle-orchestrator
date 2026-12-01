@@ -14,7 +14,7 @@ import { capValue, findItem, finishReport, launchPlan, parkedToRetry, queueRepor
 import { runPreflight, type PreflightReport } from "../src/real/preflight.js";
 import { resolveUiPort } from "../src/ui/server.js";
 import type { UiState } from "../src/ui/state.js";
-import { WAIT_EXIT_CODES, WAIT_CLI_TIMEOUT_MS, type WaitEvent } from "../src/ui/waitEvent.js";
+import { waitExitCode, WAIT_CLI_TIMEOUT_MS, type WaitEvent } from "../src/ui/waitEvent.js";
 import { messageOf } from "../src/messageOf.js";
 
 const USAGE = [
@@ -390,8 +390,9 @@ async function wait(): Promise<void> {
   const ignore = flag("ignore");
   if (ignore !== undefined) query.set("ignore", ignore.replace(/#/g, ""));
   const result = await api<WaitEvent>(`/api/wait?${query.toString()}`);
+  const exitCode = waitExitCode(result.event);
   print({ ok: true, ...result });
-  process.exit(WAIT_EXIT_CODES[result.event]);
+  process.exit(exitCode);
 }
 
 async function finish(): Promise<void> {
