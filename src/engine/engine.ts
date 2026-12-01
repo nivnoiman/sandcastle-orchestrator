@@ -17,6 +17,8 @@ import type { HumanGate } from "./humanGate.js";
 import {
   decide,
   LOWER_CAP_MS,
+  MINUTE,
+  minutesText,
   RECOVERY_OFF,
   recoveryComment,
   resolvePolicies,
@@ -470,8 +472,12 @@ export class Engine {
 
   /** The worker cap in force: one lower for a while after a recovery that asked for less load. */
   effectiveCap(): number {
-    if (this.capLoweredUntil === undefined || this.clock() >= this.capLoweredUntil) return this.workerCap;
+    if (!this.capLowered()) return this.workerCap;
     return Math.max(1, this.workerCap - 1);
+  }
+
+  private capLowered(): boolean {
+    return this.capLoweredUntil !== undefined && this.clock() < this.capLoweredUntil;
   }
 
   setRecoveryEnabled(enabled: boolean): void {
@@ -698,7 +704,6 @@ export class Engine {
   }
 
   private scheduleRetry(state: ItemState, reason: string, kind: FailureKind, decision: Extract<RecoveryDecision, { kind: "retry" }>): void {
-    const itemNumber = state.item.number;
     const retries = this.policies[kind].retries;
     state.recoveryAttempts = { ...state.recoveryAttempts, [kind]: decision.attempt };
     this.budgetSpent += 1;
@@ -709,8 +714,7 @@ export class Engine {
     state.wait = { reason: "recovery", resumeAt: this.clock() + decision.afterMs };
     this.moveTo(state, "waiting");
     this.record(state, kind, "retry", decision.attempt, reason, decision.afterMs, decision.adjust);
-    const after = decision.afterMs === 0 ? "now" : `in ${Math.round(decision.afterMs / 60_000)}m`;
-    this.adapters.ui.note(itemNumber, `${reason} (${kind}) — auto-retry ${decision.attempt}/${retries} ${after}`);
+    this.adapters.ui.note(state.item.number, `${reason} (${kind}) — auto-retry ${decision.attempt}/${retries} ${minutesText(decision.afterMs)}`);
     this.commentQuietly(
       state,
       recoveryComment({ kind, attempt: decision.attempt, retries, reason, afterMs: decision.afterMs, adjust: decision.adjust }),
@@ -733,10 +737,10 @@ export class Engine {
   }
 
   private lowerCap(): void {
-    const lowered = this.capLoweredUntil !== undefined && this.clock() < this.capLoweredUntil;
+    const lowered = this.capLowered();
     this.capLoweredUntil = this.clock() + LOWER_CAP_MS;
     if (lowered || this.workerCap <= 1) return;
-    this.adapters.ui.note(undefined, `worker cap lowered to ${this.workerCap - 1} for ${LOWER_CAP_MS / 60_000}m to ease the load`);
+    this.adapters.ui.note(undefined, `worker cap lowered to ${this.workerCap - 1} for ${LOWER_CAP_MS / MINUTE}m to ease the load`);
   }
 
   private record(

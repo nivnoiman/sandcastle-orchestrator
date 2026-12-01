@@ -24,15 +24,15 @@ export function parkSentinel(reason: string, kind: FailureKind | undefined, gate
 export function parkComment(
   reason: string,
   detail: string | undefined,
-  record: { kind?: FailureKind | undefined; gate?: HumanGate | undefined } = {},
+  record: Partial<Pick<ParkRecord, "kind" | "gate">> = {},
 ): string {
   const headline =
     `sandcastle parked this item: ${reason}. ` +
     "Dependents stay blocked; flip ready-for-human back to ready-for-agent to re-queue.";
-  const sentinel = parkSentinel(reason, record.kind, record.gate);
+  const sections = [headline, parkSentinel(reason, record.kind, record.gate)];
   const trimmed = detail?.trim();
-  if (!trimmed) return `${headline}\n\n${sentinel}`;
-  return `${headline}\n\n${sentinel}\n\n${fencedBlock(boundedTail(trimmed, PARK_DETAIL_LIMIT))}`;
+  if (trimmed) sections.push(fencedBlock(boundedTail(trimmed, PARK_DETAIL_LIMIT)));
+  return sections.join("\n\n");
 }
 
 export function parkRecordsIn(text: string): ParkRecord[] {

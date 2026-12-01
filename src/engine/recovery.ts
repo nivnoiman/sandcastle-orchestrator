@@ -1,8 +1,8 @@
 import { FAILURE_KINDS, isFailureKind, type FailureKind } from "./failureKind.js";
 import type { HumanGate } from "./humanGate.js";
 
-export type RecoveryAdjust = "commit-leftovers" | "lower-cap" | "none";
-export const RECOVERY_ADJUSTS: readonly RecoveryAdjust[] = ["commit-leftovers", "lower-cap", "none"];
+export const RECOVERY_ADJUSTS = ["commit-leftovers", "lower-cap", "none"] as const;
+export type RecoveryAdjust = (typeof RECOVERY_ADJUSTS)[number];
 
 export interface RecoveryPolicy {
   kind: FailureKind;
@@ -22,11 +22,11 @@ export interface RecoveryHistory {
   doctorConsulted: boolean;
 }
 
-const MINUTE = 60_000;
+export const MINUTE = 60_000;
 export const LOWER_CAP_MS = 30 * MINUTE;
 export const RUN_BUDGET_PER_ITEM = 4;
 
-function policy(kind: FailureKind, retries: number, backoffMinutes: number[], adjust: RecoveryAdjust, then: "doctor" | "park"): RecoveryPolicy {
+function policy(kind: FailureKind, retries: number, backoffMinutes: number[], adjust: RecoveryAdjust, then: RecoveryPolicy["then"]): RecoveryPolicy {
   return { kind, retries, backoffMs: backoffMinutes.map((minutes) => minutes * MINUTE), adjust, then };
 }
 
@@ -104,7 +104,8 @@ export function recoverySentinel(kind: FailureKind, attempt: number): string {
   return `<!-- sandcastle:recovery kind=${kind} n=${attempt} -->`;
 }
 
-function minutesText(ms: number): string {
+/** When a retry fires, as prose: "now" or "in Nm". */
+export function minutesText(ms: number): string {
   if (ms === 0) return "now";
   return `in ${Math.round(ms / MINUTE)}m`;
 }

@@ -1,7 +1,7 @@
 import { itemBranch } from "../engine/engine.js";
 import { auditedStageIndex, resumePlacement, type ResumeEvidence } from "../engine/resume.js";
 import { parkRecordsIn } from "../engine/parkComment.js";
-import { attemptsByKind, recoveryRecordsIn } from "../engine/recovery.js";
+import { attemptsByKind, recoveryRecordsIn, type RecoveryRecord } from "../engine/recovery.js";
 import type { StageLabel } from "../engine/adapters.js";
 import { activeStageChain, type StageSpec } from "../engine/stageChain.js";
 import type { RunModel, TargetRepo } from "../model/runModel.js";
@@ -21,14 +21,14 @@ export interface ResumeEvidenceSources {
 /** Recovery attempts since the latest park, plus that park: a readmitted item starts a fresh recovery budget. */
 export function sentinelEvidence(comments: readonly string[]): Pick<ResumeEvidence, "recoveryAttempts" | "park"> {
   let lastPark: ResumeEvidence["park"];
-  let records: ReturnType<typeof recoveryRecordsIn> = [];
+  let records: RecoveryRecord[] = [];
   for (const comment of comments) {
     const parks = parkRecordsIn(comment);
     if (parks.length > 0) {
       lastPark = parks.at(-1);
       records = [];
     }
-    records = [...records, ...recoveryRecordsIn(comment)];
+    records.push(...recoveryRecordsIn(comment));
   }
   return { recoveryAttempts: attemptsByKind(records), ...(lastPark ? { park: lastPark } : {}) };
 }
