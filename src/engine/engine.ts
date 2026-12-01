@@ -706,14 +706,24 @@ export class Engine {
   }
 
   private syncParked(state: ItemState, nextItem: WorkItem): void {
+    this.adoptParkedItem(state, nextItem);
     if (nextItem.admission === "done") {
-      state.item = nextItem;
       this.moveTo(state, "done");
       return;
     }
-    this.warnIfChanged(state, nextItem, ["admission"]);
     if (nextItem.admission !== "queued") return;
     this.readmitParked(state);
+  }
+
+  private adoptParkedItem(state: ItemState, nextItem: WorkItem): void {
+    const keepsRepo = state.branchCreated && nextItem.repo !== state.item.repo;
+    if (keepsRepo) {
+      this.warn(state, "changed:repo", `changed repo while parked; sandcastle keeps ${state.item.repo}, where its branch lives`);
+    } else {
+      state.warned = undefined;
+    }
+    state.item = keepsRepo ? { ...nextItem, repo: state.item.repo } : nextItem;
+    if (!state.branchCreated) state.branch = itemBranch(nextItem);
   }
 
   private readmitParked(state: ItemState): void {
