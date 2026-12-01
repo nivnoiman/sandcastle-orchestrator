@@ -6,7 +6,7 @@ import type { CommandRunner } from "./commandRunner.js";
 import type { FileSystemPort } from "./fileSystem.js";
 import { collectOrphans, findOrphans, type GcReport, type OrphanInventory } from "./gc.js";
 import { parentLogsDir } from "./attemptLog.js";
-import { lockPath } from "./lock.js";
+import { currentBootTime, holderIsAlive, lockPath, parseLockHolder } from "./lock.js";
 import { repoRoot, type SandcastleLayout } from "./paths.js";
 import { messageOf } from "../messageOf.js";
 
@@ -27,6 +27,7 @@ export interface ResetDeps {
   hubRepo: string;
   isAlive: (pid: number) => boolean;
   log: (message: string) => void;
+  bootTime?: string;
 }
 
 export interface LockPlan {
@@ -91,7 +92,10 @@ function planLock(deps: ResetDeps): LockPlan {
   const raw = deps.fs.readText(path);
   if (raw === undefined) return { path, reclaim: false, pid: undefined };
   const pid = parsePid(raw);
-  if (pid !== undefined && deps.isAlive(pid)) {
+  const holder = parseLockHolder(raw);
+  const bootTime = deps.bootTime ?? currentBootTime();
+  const alive = holder ? holderIsAlive(holder, deps.isAlive, bootTime) : pid !== undefined && deps.isAlive(pid);
+  if (pid !== undefined && alive) {
     throw new OperatorError(
       `a sandcastle orchestrator is still running (pid ${pid}) — stop it before resetting, or reset would garbage-collect its containers`,
     );
