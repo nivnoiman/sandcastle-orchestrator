@@ -267,6 +267,15 @@ export function loadOrchestratorConfig(
   };
 }
 
+export type AgentAuthMode = "token" | "api-key" | "host-login";
+
+/** Which Claude credential the agents run on: the env token wins over the api key, the mounted host login is the fallback. */
+export function agentAuthMode(config: Pick<OrchestratorConfig, "anthropicApiKey" | "claudeOauthToken">): AgentAuthMode {
+  if (config.claudeOauthToken) return "token";
+  if (config.anthropicApiKey) return "api-key";
+  return "host-login";
+}
+
 /** Claude Code credentials beyond the mounted ~/.claude login: an API key, a `claude setup-token` OAuth token, or both. */
 export function agentAuthEnv(config: Pick<OrchestratorConfig, "anthropicApiKey" | "claudeOauthToken">): Record<string, string> {
   const env: Record<string, string> = {};

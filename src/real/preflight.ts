@@ -5,7 +5,7 @@ import { probeAgentAuth, type AuthProbeResult } from "./authProbe.js";
 import { syncClaudeHome } from "./claudeSync.js";
 import type { CommandRunner } from "./commandRunner.js";
 import { assertDockerReady } from "./docker.js";
-import { resolveSandboxEnvFile, sandboxEnvPreflightRepos, type OrchestratorConfig } from "./env.js";
+import { agentAuthMode, resolveSandboxEnvFile, sandboxEnvPreflightRepos, type OrchestratorConfig } from "./env.js";
 import type { FileSystemPort } from "./fileSystem.js";
 import { integrationBase, isKnownRepo, knownRepos } from "../project/projectConfig.js";
 import type { LocalIssueStore } from "../tracker/local/store.js";
@@ -47,6 +47,8 @@ export interface PreflightCheck {
   name: string;
   ok: boolean;
   detail: string;
+  /** Passes, but the Operator should act on it before a long run. */
+  warning?: string;
 }
 
 export interface PreflightReport {
@@ -81,8 +83,25 @@ export class PreflightError extends Error {
   }
 }
 
+function preflightStatus(check: PreflightCheck): string {
+  if (!check.ok) return "FAIL";
+  return check.warning ? "warn" : "ok  ";
+}
+
 export function preflightLine(check: PreflightCheck): string {
-  return `[preflight] ${check.ok ? "ok  " : "FAIL"} ${check.name}${check.detail ? ` — ${check.detail}` : ""}`;
+  const detail = check.warning ?? check.detail;
+  return `[preflight] ${preflightStatus(check)} ${check.name}${detail ? ` — ${detail}` : ""}`;
+}
+
+export const HOST_LOGIN_WARNING =
+  "agents run on the host's claude login, which expires mid-run — run `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN in .env.orchestrator (or ANTHROPIC_API_KEY to bill an api key)";
+
+export function agentAuthModeCheck(config: OrchestratorConfig): PreflightCheck {
+  const mode = agentAuthMode(config);
+  const usesClaude = agentsInUse(config).some((agent) => agent.provider.name === "claude");
+  const check: PreflightCheck = { name: "agent auth mode", ok: true, detail: mode };
+  if (!usesClaude || mode !== "host-login") return check;
+  return { ...check, warning: HOST_LOGIN_WARNING };
 }
 
 export function activeRepos(model: RunModel): TargetRepo[] {
@@ -218,6 +237,10 @@ export async function runPreflight(deps: PreflightDeps): Promise<PreflightReport
     }
     return `${hosts.join(", ")} answer over IPv4 from inside ${config.imageTag}`;
   });
+
+  const modeCheck = agentAuthModeCheck(config);
+  checks.push(modeCheck);
+  log(preflightLine(modeCheck));
 
   await record("agent auth", async () => {
     const probe = deps.probe ?? ((): Promise<AuthProbeResult> => probeAgentAuth({ runner, fs, layout, config, log }));

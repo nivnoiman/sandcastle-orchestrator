@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  agentAuthMode,
   clampIdleTimeout,
   loadOrchestratorConfig,
   numericSetting,
@@ -277,5 +278,13 @@ describe("stage models", () => {
   it("reads SANDCASTLE_REVIEW_MODEL from .env.orchestrator", () => {
     const config = loadOrchestratorConfig(fsWith({ [ENV_PATH]: "GH_TOKEN=t\nSANDCASTLE_REVIEW_MODEL=haiku" }), testLayout());
     expect(config.reviewModel).toBe("haiku");
+  });
+});
+
+describe("agentAuthMode", () => {
+  it("prefers the long-lived token, then the api key, else the host login", () => {
+    expect(agentAuthMode(testConfig({ claudeOauthToken: "oat", anthropicApiKey: "sk" }))).toBe("token");
+    expect(agentAuthMode(testConfig({ anthropicApiKey: "sk" }))).toBe("api-key");
+    expect(agentAuthMode(testConfig())).toBe("host-login");
   });
 });
