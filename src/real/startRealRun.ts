@@ -121,6 +121,7 @@ export async function startParentRun(host: ControlPlaneHost, options: ParentRunO
       slots,
       hold: plane.hold,
       recovery: activeProject().selfHealing.recovery,
+      spikeDefaultAfterMs: hoursToMs(activeProject().selfHealing.spikeDefaultAfterHours),
     });
     engineRef = engine;
     bundle.attach(engine);
@@ -333,4 +334,8 @@ export async function startParentRun(host: ControlPlaneHost, options: ParentRunO
     lease.release();
     throw cause;
   }
+}
+
+function hoursToMs(hours: number | undefined): number | undefined {
+  return hours === undefined ? undefined : hours * 3_600_000;
 }

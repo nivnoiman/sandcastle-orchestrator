@@ -37,6 +37,7 @@ import { resumePlacement, type ResumeEvidence } from "./resume.js";
 import { REWORK_LIMIT_DEFAULT, reworkComment, reworkLimitDetail } from "./rework.js";
 import { activeStageChain, commandFor, runningStageLabel, stageNames, type StageSpec } from "./stageChain.js";
 import { LocalSlots, type WorkerSlots } from "./slots.js";
+import { defaultAppliedComment, spikeDefaultOf } from "./spike.js";
 import { TRANSIENT_BACKOFF_MS, transientBackoffMs, transientSignature } from "./transient.js";
 import { messageOf } from "../messageOf.js";
 
@@ -103,6 +104,8 @@ export interface EngineOptions {
   now?: () => number;
   /** Self-healing policies (ADR 0005); left out, or `enabled: false`, every failure parks as before. */
   recovery?: RecoverySettings;
+  /** How long a held spike waits for an answer before its stated default applies, unless its ticket sets `default_after`. */
+  spikeDefaultAfterMs?: number;
 }
 
 export interface RecoveryView {
@@ -261,6 +264,7 @@ export class Engine {
   private recoveryOn: boolean;
   private readonly policies: Record<FailureKind, RecoveryPolicy>;
   private readonly runBudget: number | undefined;
+  private readonly spikeDefaultAfterMs: number | undefined;
   private budgetSpent = 0;
   private readonly ledger: LedgerEntry[] = [];
   private capLoweredUntil: number | undefined;
@@ -282,6 +286,7 @@ export class Engine {
     this.recoveryOn = recovery.enabled;
     this.policies = resolvePolicies(recovery.policies);
     this.runBudget = recovery.runBudget;
+    this.spikeDefaultAfterMs = options.spikeDefaultAfterMs;
     for (const item of model.items) this.states.set(item.number, this.freshState(item));
     for (const state of this.states.values()) this.setPhase(state, this.initialPhase(state.item));
   }
@@ -433,6 +438,7 @@ export class Engine {
     this.releaseTransientWaits(nowMs);
     this.releaseRecoveryWaits(nowMs);
     this.restoreCap(nowMs);
+    this.applySpikeDefaults(nowMs);
     if (this.runHold.reason === undefined) {
       for (const state of this.statesByNumber()) {
         if (state.phase !== "waiting" || state.wait?.reason !== "rate-limit") continue;
@@ -679,6 +685,21 @@ export class Engine {
             completion.resumeAt === undefined ? "" : ` at ${new Date(completion.resumeAt).toISOString()}`
           }`,
     );
+  }
+
+  private applySpikeDefaults(nowMs: number): void {
+    for (const state of this.statesByNumber()) {
+      if (state.phase !== "held") continue;
+      const spike = spikeDefaultOf(state.item.body);
+      if (!spike) continue;
+      const afterMs = spike.afterMs ?? this.spikeDefaultAfterMs;
+      if (afterMs === undefined || nowMs < state.phaseSince + afterMs) continue;
+      this.commentQuietly(state, defaultAppliedComment(spike.decision, afterMs), "the spike default");
+      this.adapters.gh.swapLabels(state.item.number, "ready-for-human", "ready-for-agent");
+      this.adapters.ui.note(state.item.number, "nobody answered the spike in time — applied its stated default and admitted it");
+      state.item = { ...state.item, admission: "queued" };
+      this.moveTo(state, this.initialPhase(state.item));
+    }
   }
 
   private releaseRecoveryWaits(nowMs: number): void {

@@ -16,6 +16,8 @@ export interface SelfHealingConfig {
   recovery: RecoverySettings;
   /** Per repo: regex sources whose match in a red check's output marks the failure a flake, retried instead of reworked. */
   flakeSignatures: Record<string, string[]>;
+  /** Fallback wait before a held spike's `## Default if unanswered` applies; undefined never applies one without `default_after`. */
+  spikeDefaultAfterHours: number | undefined;
 }
 
 type Json = Record<string, unknown>;
@@ -107,11 +109,20 @@ function parseFlakeSignatures(raw: unknown): Record<string, string[]> {
   return signatures;
 }
 
+function positiveHours(raw: unknown, key: string): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+    throw new Error(`${key} must be a positive number of hours, got ${JSON.stringify(raw)}`);
+  }
+  return raw;
+}
+
 export function parseSelfHealing(raw: Json): SelfHealingConfig {
   return {
     toolTimeoutSeconds: positiveSeconds(raw, "toolTimeoutSeconds", TOOL_TIMEOUT_DEFAULT),
     stageWallClockSeconds: positiveSeconds(raw, "stageWallClockSeconds", STAGE_WALL_CLOCK_DEFAULT),
     recovery: parseRecovery(raw["recovery"]),
     flakeSignatures: parseFlakeSignatures(raw["flakeSignatures"]),
+    spikeDefaultAfterHours: positiveHours(raw["spikeDefaultAfterHours"], "spikeDefaultAfterHours"),
   };
 }

@@ -78,6 +78,14 @@ describe("develop prompt", () => {
   });
 });
 
+describe("spike prompt", () => {
+  it("tells the agent to implement the stated default unless the spec records an answer", () => {
+    const spike = { ...testWorkItem(), body: "## Question\nWhich store?\n\n## Default if unanswered\nUse SQLite." };
+    expect(buildStagePrompt(context({ item: spike }))).toMatch(/This item is a spike/);
+    expect(buildStagePrompt(context())).not.toMatch(/This item is a spike/);
+  });
+});
+
 describe("stage coverage", () => {
   it("builds a stage prompt and a salvage prompt for every agent stage", () => {
     for (const stage of AGENT_STAGES) {
