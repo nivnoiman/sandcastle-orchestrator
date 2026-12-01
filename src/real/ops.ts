@@ -280,3 +280,17 @@ export function finishReport(state: UiState, parent?: number): FinishReport {
   if (run.polish.phase === "running") return { ...report, error: "polish is still running" };
   return { ...report, ok: true };
 }
+
+const POSITIVE_INTEGER = /^[1-9]\d*$/;
+
+/** `cap <N>`: one positive integer; a second positional is almost always a parent that belongs in `--parent=`. */
+export function capValue(positionals: readonly string[]): number {
+  const [raw, ...extra] = positionals;
+  if (raw === undefined) throw new Error("cap needs a number: sandcastle cap <N> [--parent=N]");
+  if (extra.length > 0) {
+    const hint = extra.length === 1 ? ` — for one run's cap: sandcastle cap ${extra[0]} --parent=${raw}` : "";
+    throw new Error(`cap takes one number, got "${positionals.join(" ")}"${hint}`);
+  }
+  if (!POSITIVE_INTEGER.test(raw)) throw new Error(`cap must be a positive integer, got "${raw}"`);
+  return Number(raw);
+}

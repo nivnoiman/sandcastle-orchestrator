@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findItem, finishReport, launchPlan, parkedToRetry, queueReport, selectRun, statusReport, waitingItems } from "../../src/real/ops.js";
+import { capValue, findItem, finishReport, launchPlan, parkedToRetry, queueReport, selectRun, statusReport, waitingItems } from "../../src/real/ops.js";
 import { idleFeatureVerify, idlePolish, phaseCounts, type UiItem, type UiRun, type UiState } from "../../src/ui/state.js";
 
 function item(overrides: Partial<UiItem> & { number: number }): UiItem {
@@ -375,5 +375,21 @@ describe("resume-parked --only", () => {
   it("still filters by park-reason text when --only is not a number", () => {
     expect(parkedToRetry(run, "verify gate")).toEqual([102]);
     expect(parkedToRetry(run, "all")).toEqual([101, 102]);
+  });
+});
+
+describe("cap arguments", () => {
+  it("takes exactly one number", () => {
+    expect(capValue(["3"])).toBe(3);
+  });
+
+  it("rejects a parent passed as a second positional instead of silently capping at the parent number", () => {
+    expect(() => capValue(["540", "2"])).toThrow('cap takes one number, got "540 2" — for one run\'s cap: sandcastle cap 2 --parent=540');
+  });
+
+  it("rejects a missing or non-positive cap", () => {
+    expect(() => capValue([])).toThrow("cap needs a number");
+    expect(() => capValue(["0"])).toThrow('cap must be a positive integer, got "0"');
+    expect(() => capValue(["#3"])).toThrow('cap must be a positive integer, got "#3"');
   });
 });

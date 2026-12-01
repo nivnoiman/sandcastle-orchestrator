@@ -10,7 +10,7 @@ import { loadOrchestratorConfig, resolveLayout } from "../src/real/env.js";
 import { TOOL_DIR } from "../src/real/paths.js";
 import { staleSkills } from "../src/skills/install.js";
 import { nodeFileSystem } from "../src/real/fileSystem.js";
-import { findItem, finishReport, launchPlan, parkedToRetry, queueReport, statusReport, waitingItems } from "../src/real/ops.js";
+import { capValue, findItem, finishReport, launchPlan, parkedToRetry, queueReport, statusReport, waitingItems } from "../src/real/ops.js";
 import { runPreflight, type PreflightReport } from "../src/real/preflight.js";
 import { resolveUiPort } from "../src/ui/server.js";
 import type { UiState } from "../src/ui/state.js";
@@ -271,7 +271,7 @@ async function queueAction(path: string): Promise<void> {
 }
 
 async function cap(): Promise<void> {
-  const value = requiredNumber("cap");
+  const value = capValue(rest);
   const parent = parentFlag();
   if (parent === undefined) await api("/api/cap", { method: "POST", body: { value } });
   else await api(`/api/runs/${parent}/cap`, { method: "POST", body: { cap: value } });
