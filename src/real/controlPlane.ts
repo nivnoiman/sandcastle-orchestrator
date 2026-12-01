@@ -4,7 +4,7 @@ import { SlotBroker, validGlobalCap } from "../ui/slotBroker.js";
 import { createAuthHoldProbe, toAuthRecheck, type AuthRecheck } from "./authHold.js";
 import { probeAgentAuth, type AuthProbeResult } from "./authProbe.js";
 import { NodeCommandRunner, type CommandRunner } from "./commandRunner.js";
-import { loadOrchestratorConfig, resolveLayout, type OrchestratorConfig } from "./env.js";
+import { copySecrets, loadOrchestratorConfig, resolveLayout, secretsSummary, type OrchestratorConfig, type SecretsReload } from "./env.js";
 import { nodeFileSystem, type FileSystemPort } from "./fileSystem.js";
 import { collectOrphans, type GcReport } from "./gc.js";
 import { acquireLock, processIsAlive } from "./lock.js";
@@ -42,12 +42,16 @@ export interface ControlPlane {
   verifyMutex: VerifyMutex;
   pollAuth(): void;
   recheckAuth(): Promise<AuthRecheck>;
+  /** Re-reads .env.orchestrator into the plane's config and every tracked run config. */
+  reloadSecrets(): SecretsReload;
 }
 
 export interface ParentLease {
   plane: ControlPlane;
   shared: boolean;
   attach(engine: Engine): void;
+  /** A run's own config copy, kept in step by `reloadSecrets` until the lease is released. */
+  track(config: OrchestratorConfig): void;
   release(): void;
 }
 
@@ -56,11 +60,13 @@ export interface ControlPlaneHost {
   active(): boolean;
   globalCap(): number;
   setGlobalCap(value: number): void;
+  reloadSecrets(): SecretsReload;
 }
 
 interface LivePlane {
   plane: ControlPlane;
   engines: Set<Engine>;
+  configs: Set<OrchestratorConfig>;
   leases: number;
   teardown(): void;
 }
@@ -126,6 +132,7 @@ function bootPlane(options: ControlPlaneOptions, deps: ControlPlaneDeps, globalC
   try {
     if (!options.skipGc) runGc(deps, log);
     const engines = new Set<Engine>();
+    const configs = new Set<OrchestratorConfig>();
     const authProbe = createAuthHoldProbe({
       held: () => [...engines].some((engine) => engine.authHeld() || engine.waitingOnAuth()),
       probe: () => deps.probeAuth(config),
@@ -145,8 +152,14 @@ function bootPlane(options: ControlPlaneOptions, deps: ControlPlaneDeps, globalC
       verifyMutex: new VerifyMutex(),
       pollAuth: () => authProbe.poll(),
       recheckAuth: async () => toAuthRecheck(await authProbe.recheck()),
+      reloadSecrets: () => {
+        const fresh = deps.loadConfig();
+        for (const target of [config, ...configs]) copySecrets(fresh, target);
+        log(`[secrets] re-read .env.orchestrator — agent auth ${secretsSummary(fresh).agentAuth}`);
+        return secretsSummary(fresh);
+      },
     };
-    return { plane, engines, leases: 0, teardown };
+    return { plane, engines, configs, leases: 0, teardown };
   } catch (cause) {
     teardown();
     throw cause;
@@ -164,6 +177,7 @@ export function controlPlaneHost(
     const shared = current.leases > 0;
     current.leases += 1;
     const attached: Engine[] = [];
+    const tracked: OrchestratorConfig[] = [];
     let released = false;
     return {
       plane: current.plane,
@@ -173,10 +187,16 @@ export function controlPlaneHost(
         attached.push(engine);
         current.engines.add(engine);
       },
+      track: (config) => {
+        if (released) throw new Error("cannot track a config on a released control plane lease");
+        tracked.push(config);
+        current.configs.add(config);
+      },
       release: () => {
         if (released) return;
         released = true;
         for (const engine of attached) current.engines.delete(engine);
+        for (const config of tracked) current.configs.delete(config);
         current.leases -= 1;
         if (current.leases > 0) return;
         if (live === current) live = undefined;
@@ -197,5 +217,6 @@ export function controlPlaneHost(
       live?.plane.broker.setCap(globalCap);
       currentGlobalCap = globalCap;
     },
+    reloadSecrets: () => (live ? live.plane.reloadSecrets() : secretsSummary(deps.loadConfig())),
   };
 }

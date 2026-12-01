@@ -165,3 +165,40 @@ describe("control plane host", () => {
     expect(host.globalCap()).toBe(3);
   });
 });
+
+describe("secrets reload", () => {
+  it("re-reads .env.orchestrator into the plane and every run's config, without returning the secrets", () => {
+    let fresh = testConfig({ ghToken: "old-gh" });
+    const { host } = fakes({ loadConfig: () => fresh });
+    const lease = host.acquire();
+    const runConfig = { ...lease.plane.config };
+    lease.track(runConfig);
+
+    fresh = testConfig({ ghToken: "new-gh", claudeOauthToken: "oat-new" });
+    const result = host.reloadSecrets();
+
+    expect(result).toEqual({ ghToken: true, agentAuth: "token" });
+    expect(lease.plane.config.ghToken).toBe("new-gh");
+    expect(runConfig.ghToken).toBe("new-gh");
+    expect(runConfig.claudeOauthToken).toBe("oat-new");
+  });
+
+  it("reports the file's auth mode even while no run holds the plane", () => {
+    const { host } = fakes({ loadConfig: () => testConfig({ anthropicApiKey: "sk" }) });
+    expect(host.reloadSecrets()).toEqual({ ghToken: true, agentAuth: "api-key" });
+  });
+
+  it("stops updating a run's config once its lease is released", () => {
+    let fresh = testConfig();
+    const { host } = fakes({ loadConfig: () => fresh });
+    const keeper = host.acquire();
+    const lease = host.acquire();
+    const runConfig = { ...lease.plane.config };
+    lease.track(runConfig);
+    lease.release();
+    fresh = testConfig({ claudeOauthToken: "oat-new" });
+    host.reloadSecrets();
+    expect(runConfig.claudeOauthToken).toBeUndefined();
+    keeper.release();
+  });
+});

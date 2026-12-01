@@ -9,7 +9,7 @@ import type { TrackerKind } from "../project/projectConfig.js";
 import { scrubProbeError, type AuthRecheck } from "../real/authHold.js";
 import { parseAttemptId, type AttemptChunk, type AttemptRecord } from "../real/attemptLog.js";
 import type { ResetPlan, ResetReport } from "../real/reset.js";
-import { IDLE_TIMEOUT_DEFAULT } from "../real/env.js";
+import { IDLE_TIMEOUT_DEFAULT, type SecretsReload } from "../real/env.js";
 import { ParentRunSlot, ParentRunSlots, type QuietFor, type Session, type SlotNote } from "./parentRunSlot.js";
 import { quietInfo } from "./quiet.js";
 import { RunQueue, type QueueMode } from "./runQueue.js";
@@ -72,6 +72,8 @@ export interface ControllerDeps {
   globalCap?: GlobalCapControl | undefined;
   reset?: ResetOps | undefined;
   now: () => Date;
+  /** Real mode: re-reads .env.orchestrator into the live control plane. */
+  reloadSecrets?: (() => SecretsReload) | undefined;
   /** Per-agent idle timeout in seconds; Quiet starts at half of it. */
   idleTimeoutSeconds?: number;
 }
@@ -339,6 +341,15 @@ export class UiController {
   private withProbe(hold: UiHold | undefined): UiHold | undefined {
     if (hold?.reason !== "auth") return hold;
     return { ...hold, probe: { running: this.authRecheck !== undefined, providers: this.authProviders(), error: this.authRecheckError } };
+  }
+
+  reloadSecrets(): SecretsReload {
+    const reload = this.deps.reloadSecrets;
+    if (!reload) throw new OperatorError("secrets reload needs a real control plane — a dry run holds no secrets");
+    const result = reload();
+    this.note("note", undefined, `re-read .env.orchestrator — GH_TOKEN ${result.ghToken ? "set" : "missing"}, agent auth: ${result.agentAuth}`);
+    this.publish();
+    return result;
   }
 
   async recheckAuth(parent: number): Promise<AuthRecheck> {

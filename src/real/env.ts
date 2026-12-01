@@ -269,6 +269,23 @@ export function loadOrchestratorConfig(
 
 export type AgentAuthMode = "token" | "api-key" | "host-login";
 
+export const SECRET_FIELDS = ["ghToken", "anthropicApiKey", "claudeOauthToken", "codexApiKey", "cursorApiKey"] as const;
+
+/** Copies the credentials of a freshly read config onto a live one; containers started afterwards use them. */
+export function copySecrets(from: OrchestratorConfig, into: OrchestratorConfig): void {
+  for (const field of SECRET_FIELDS) Object.assign(into, { [field]: from[field] });
+}
+
+export interface SecretsReload {
+  /** Whether GH_TOKEN is set; the token itself never leaves the process. */
+  ghToken: boolean;
+  agentAuth: AgentAuthMode;
+}
+
+export function secretsSummary(config: OrchestratorConfig): SecretsReload {
+  return { ghToken: config.ghToken.length > 0, agentAuth: agentAuthMode(config) };
+}
+
 /** Which Claude credential the agents run on: the env token wins over the api key, the mounted host login is the fallback. */
 export function agentAuthMode(config: Pick<OrchestratorConfig, "anthropicApiKey" | "claudeOauthToken">): AgentAuthMode {
   if (config.claudeOauthToken) return "token";
