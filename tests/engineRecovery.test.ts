@@ -118,6 +118,18 @@ describe("engine recovery", () => {
     expect(run.item()).toMatchObject({ phase: "running", stage: "review" });
   });
 
+  it("re-runs a verify gate that went red on a known flake", () => {
+    const run = recoveringRun();
+    run.engine.start();
+    for (const stage of ["develop", "simplify", "review"]) run.engine.handleStageCompletion({ itemNumber: 17, stage, outcome: "success" });
+    run.adapters.pending.splice(0);
+    run.engine.handleStageCompletion({ itemNumber: 17, stage: "verify", outcome: "failure", failureKind: "flake" });
+
+    expect(run.item()).toMatchObject({ phase: "waiting", waitReason: "recovery", failureKind: "flake", reworkRound: 0 });
+    run.advance(MINUTE);
+    expect(run.item()).toMatchObject({ phase: "running", stage: "verify" });
+  });
+
   it("stops retrying once the run budget is spent", () => {
     const run = recoveringRun([testItem(17, "api"), testItem(18, "api")], { recovery: { runBudget: 1 } });
     run.engine.start();

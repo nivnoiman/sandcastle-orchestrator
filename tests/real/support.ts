@@ -53,6 +53,7 @@ export function testConfig(overrides: Partial<OrchestratorConfig> = {}): Orchest
     verifyServices: { ...TEST_VERIFY_SERVICES },
     toolTimeoutSeconds: TOOL_TIMEOUT_DEFAULT,
     stageWallClockSeconds: STAGE_WALL_CLOCK_DEFAULT,
+    flakeSignatures: {},
     ...overrides,
   };
 }

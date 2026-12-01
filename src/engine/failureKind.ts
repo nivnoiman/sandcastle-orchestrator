@@ -39,6 +39,15 @@ export function failureKindOf(cause: unknown): FailureKind | undefined {
   return cause instanceof KindedFailure ? cause.failureKind : undefined;
 }
 
+/** The first configured flake signature (a regex source) a red check's output matches. */
+export function flakeSignature(text: string, patterns: readonly string[]): string | undefined {
+  for (const pattern of patterns) {
+    const match = new RegExp(pattern, "m").exec(text);
+    if (match) return match[0];
+  }
+  return undefined;
+}
+
 const DIRTY_WORKTREE = /uncommitted changes|unstaged changes|would be overwritten|Please commit or stash|cannot (?:rebase|pull) with/i;
 
 /** A rebase that git refused because the worktree was dirty is cured by committing leftovers; anything else is a plain failure. */

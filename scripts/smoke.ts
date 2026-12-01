@@ -173,6 +173,7 @@ try {
       verifyServices: {},
       toolTimeoutSeconds: TOOL_TIMEOUT_DEFAULT,
       stageWallClockSeconds: STAGE_WALL_CLOCK_DEFAULT,
+      flakeSignatures: {},
     },
     containerGitDir(resolveGitDir(runner, worktree)),
     provider,

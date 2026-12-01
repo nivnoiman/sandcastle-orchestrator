@@ -1,3 +1,4 @@
+import { messageOf } from "../messageOf.js";
 import { FAILURE_KINDS, isFailureKind } from "../engine/failureKind.js";
 import { DEFAULT_RECOVERY, RECOVERY_ADJUSTS, type PolicyOverride, type PolicyOverrides, type RecoverySettings } from "../engine/recovery.js";
 
@@ -13,6 +14,8 @@ export interface SelfHealingConfig {
   /** Hard stop for one agent or check command, however busy it looks. */
   stageWallClockSeconds: number;
   recovery: RecoverySettings;
+  /** Per repo: regex sources whose match in a red check's output marks the failure a flake, retried instead of reworked. */
+  flakeSignatures: Record<string, string[]>;
 }
 
 type Json = Record<string, unknown>;
@@ -84,10 +87,31 @@ export function parseRecovery(raw: unknown): RecoverySettings {
   };
 }
 
+function parseFlakeSignatures(raw: unknown): Record<string, string[]> {
+  if (raw === undefined) return {};
+  if (!isJson(raw)) throw new Error("flakeSignatures must be an object keyed by repo");
+  const signatures: Record<string, string[]> = {};
+  for (const [repo, patterns] of Object.entries(raw)) {
+    if (!Array.isArray(patterns) || !patterns.every((pattern) => typeof pattern === "string")) {
+      throw new Error(`flakeSignatures.${repo} must be an array of regex strings`);
+    }
+    for (const pattern of patterns) {
+      try {
+        new RegExp(pattern, "m");
+      } catch (cause) {
+        throw new Error(`flakeSignatures.${repo} has an invalid regex ${JSON.stringify(pattern)}: ${messageOf(cause)}`);
+      }
+    }
+    signatures[repo] = [...patterns];
+  }
+  return signatures;
+}
+
 export function parseSelfHealing(raw: Json): SelfHealingConfig {
   return {
     toolTimeoutSeconds: positiveSeconds(raw, "toolTimeoutSeconds", TOOL_TIMEOUT_DEFAULT),
     stageWallClockSeconds: positiveSeconds(raw, "stageWallClockSeconds", STAGE_WALL_CLOCK_DEFAULT),
     recovery: parseRecovery(raw["recovery"]),
+    flakeSignatures: parseFlakeSignatures(raw["flakeSignatures"]),
   };
 }

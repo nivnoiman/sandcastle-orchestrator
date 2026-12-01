@@ -1106,6 +1106,25 @@ describe("verify gate", () => {
     sandbox.runChecks(VERIFY);
     expect((await completion).outcome).toBe("failure");
   });
+
+  it("retries a red check that matches the repo's flake signature instead of reworking it", async () => {
+    const { runner, sandbox, completion, warnings } = harness({ commits: 1, config: { flakeSignatures: { api: ["Exceeded timeout of \\d+ ms"] } } });
+    runner.fail(/tsc -p tsconfig.ci.json/, new CommandFailure("docker", ["exec"], 1, "FAIL tests/a.test.ts\n  Exceeded timeout of 5000 ms for a test", ""));
+    sandbox.runChecks(VERIFY);
+    const result = await completion;
+    expect(result).toMatchObject({ outcome: "failure", failureKind: "flake" });
+    expect(result.rework).toBeUndefined();
+    expect(warnings.join()).toMatch(/known flake \(Exceeded timeout of 5000 ms\)/);
+  });
+
+  it("reworks a red check that matches only another repo's flake signature", async () => {
+    const { runner, sandbox, completion } = harness({ commits: 1, config: { flakeSignatures: { web: ["Exceeded timeout"] } } });
+    runner.fail(/tsc -p tsconfig.ci.json/, new CommandFailure("docker", ["exec"], 1, "Exceeded timeout of 5000 ms", ""));
+    sandbox.runChecks(VERIFY);
+    const result = await completion;
+    expect(result.failureKind).toBeUndefined();
+    expect(result.rework?.source).toBe("verify");
+  });
 });
 
 describe("custom stages", () => {

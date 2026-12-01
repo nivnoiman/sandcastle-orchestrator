@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { assertGitControlUnchanged, GitControlTampered, releaseGitControl, snapshotGitControl, type GitControlSnapshot } from "./gitGuard.js";
-import { failureKindOf, KindedFailure, type FailureKind } from "../engine/failureKind.js";
+import { failureKindOf, flakeSignature, KindedFailure, type FailureKind } from "../engine/failureKind.js";
 import type {
   CommandStageRequest,
   SandboxRunner,
@@ -817,10 +817,19 @@ export class DockerSandboxRunner implements SandboxRunner {
     rework: (failure: CheckFailure, subjects: readonly string[]) => ReworkRequest,
   ): StageResult {
     if (!this.isReworkableRed(cause, attempt)) throw cause;
+    const flake = this.flakeResult(request, what, cause);
+    if (flake) return flake;
     const worktree = this.requireWorktree(request.repo, request.branch);
     const subjects = commitSubjectsAhead(this.deps.runner, worktree, request.integrationBranch);
     this.deps.warn(request.itemNumber, `${what} red — sending it back to develop: ${cause.message.slice(0, 300)}`);
     return { outcome: "failure", detail: this.describe(cause), rework: rework(cause, subjects) };
+  }
+
+  private flakeResult(request: { itemNumber: number; repo: TargetRepo }, what: string, cause: CheckFailure): StageResult | undefined {
+    const signature = flakeSignature(`${cause.message}\n${cause.outputTail}`, this.deps.config.flakeSignatures[request.repo] ?? []);
+    if (!signature) return undefined;
+    this.deps.warn(request.itemNumber, `${what} red on a known flake (${signature.slice(0, 120)}) — retrying instead of reworking`);
+    return { outcome: "failure", detail: this.describe(cause), failureKind: "flake" };
   }
 
   private isReworkableRed(cause: unknown, attempt: string): cause is CheckFailure {
@@ -945,7 +954,11 @@ export class DockerSandboxRunner implements SandboxRunner {
   }
 
   private stageCheckFailureResult(request: SpawnRequest, attempt: string, cause: unknown, commands: readonly string[]): StageResult {
-    if (request.stage === "develop") throw cause;
+    if (request.stage === "develop") {
+      const flake = this.isReworkableRed(cause, attempt) ? this.flakeResult(request, "develop stage checks", cause) : undefined;
+      if (flake) return flake;
+      throw cause;
+    }
     return this.reworkOnRed(request, attempt, cause, `${request.stage} stage checks`, (failure, subjects) => ({
       source: request.stage,
       story: commandReworkStory({ ...request, command: commands.join(" && ") }, failure, subjects),
