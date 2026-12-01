@@ -1,3 +1,4 @@
+import { STAGE_WALL_CLOCK_DEFAULT, TOOL_TIMEOUT_DEFAULT } from "../src/project/selfHealingConfig.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -170,6 +171,8 @@ try {
       emptyStageRetries: 0,
       verify: project.verify,
       verifyServices: {},
+      toolTimeoutSeconds: TOOL_TIMEOUT_DEFAULT,
+      stageWallClockSeconds: STAGE_WALL_CLOCK_DEFAULT,
     },
     containerGitDir(resolveGitDir(runner, worktree)),
     provider,

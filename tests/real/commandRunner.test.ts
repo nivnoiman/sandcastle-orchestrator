@@ -158,3 +158,58 @@ describe("NodeCommandRunner.run timeout", () => {
     expect(HOST_COMMAND_TIMEOUT_SECONDS).toBe(300);
   });
 });
+
+describe("runWithIdleTimeout liveness", () => {
+  it("keeps a silent command alive while its container is busy on CPU", async () => {
+    vi.useFakeTimers();
+    const runner = new RecordingCommandRunner();
+    runner.hold("jest");
+    const pending = runWithIdleTimeout(runner, { command: "jest", args: [] }, { idleTimeoutSeconds: 60, wallClockSeconds: 3600, busy: () => true });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(runner.held[0]?.killed).toBe(false);
+    runner.held[0]?.finish({ stdout: "ok" });
+    await expect(pending).resolves.toEqual({ stdout: "ok", stderr: "" });
+  });
+
+  it("kills it once the CPU goes quiet too", async () => {
+    vi.useFakeTimers();
+    const runner = new RecordingCommandRunner();
+    runner.hold("jest");
+    let busy = true;
+    const pending = runWithIdleTimeout(runner, { command: "jest", args: [] }, { idleTimeoutSeconds: 60, wallClockSeconds: 3600, busy: () => busy });
+    const settled = expect(pending).rejects.toBeInstanceOf(AgentIdleTimeoutError);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    busy = false;
+    await vi.advanceTimersByTimeAsync(76_000);
+    await settled;
+    expect(runner.held[0]?.killed).toBe(true);
+  });
+
+  it("only asks whether the container is busy once the command has been quiet for half its budget", async () => {
+    vi.useFakeTimers();
+    const runner = new RecordingCommandRunner();
+    runner.hold("jest");
+    let asked = 0;
+    void runWithIdleTimeout(runner, { command: "jest", args: [] }, { idleTimeoutSeconds: 60, wallClockSeconds: 3600, busy: () => (asked += 1) > 0 }).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(asked).toBe(0);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(asked).toBe(1);
+    runner.held[0]?.finish();
+  });
+
+  it("stops a chatty command at the wall clock, however busy it is", async () => {
+    vi.useFakeTimers();
+    const runner = new RecordingCommandRunner();
+    runner.hold("claude");
+    const pending = runWithIdleTimeout(runner, { command: "claude", args: [] }, { idleTimeoutSeconds: 60, wallClockSeconds: 120, busy: () => true });
+    const settled = expect(pending).rejects.toThrow(/wall clock of 120s/);
+    for (let step = 0; step < 13; step += 1) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      runner.held[0]?.emit("still going");
+    }
+    await settled;
+    expect(runner.held[0]?.killed).toBe(true);
+    await expect(pending).rejects.toSatisfy(isAgentIdleTimeout);
+  });
+});

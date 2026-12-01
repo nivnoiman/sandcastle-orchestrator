@@ -17,10 +17,12 @@ import { boundedTail, fencedBlock } from "../markdown.js";
 import type { TargetRepo } from "../model/runModel.js";
 import { agentWaitFrom, commandFailureDetail, isAgentWait, transientWaitFrom } from "./agentFailure.js";
 import type { AttemptLogStore, AttemptWriter } from "./attemptLog.js";
+import { containerActivityProbe } from "./activityProbe.js";
 import {
   isAgentIdleTimeout,
   runWithIdleTimeout,
   type CommandRunner,
+  type IdleOptions,
 } from "./commandRunner.js";
 import {
   claudeProvider,
@@ -45,7 +47,7 @@ import {
   withContainerEnvFile,
   type ContainerSpec,
 } from "./docker.js";
-import { bootstrapScript, checkCommand, salvageIdleTimeout, stageCheckCommands, type OrchestratorConfig } from "./env.js";
+import { bootstrapScript, checkCommand, foregroundOnlyBashEnv, salvageIdleTimeout, stageCheckCommands, type OrchestratorConfig } from "./env.js";
 import { buildStageCheckFixPrompt, installPrePushHookCommand, STAGE_HOOKS_GIT_ENV, stageChecksNote } from "./stageGate.js";
 import type { FileSystemPort } from "./fileSystem.js";
 import { commitSubjectsAhead, countCommitsAhead, isRebasedOnto, resolveGitDir } from "./gitOps.js";
@@ -205,15 +207,6 @@ export function containerGitDir(absoluteGitDir: string): string {
   return `${CONTAINER_GITDIR}/${normalized.slice(marker + GIT_DIR_MARKER.length)}`;
 }
 
-function foregroundOnlyBashEnv(idleTimeoutSeconds: number): Record<string, string> {
-  const timeoutMs = String(idleTimeoutSeconds * 1000);
-  return {
-    BASH_DEFAULT_TIMEOUT_MS: timeoutMs,
-    BASH_MAX_TIMEOUT_MS: timeoutMs,
-    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
-  };
-}
-
 export function containerEnv(
   config: OrchestratorConfig,
   gitDir: string,
@@ -229,7 +222,7 @@ export function containerEnv(
     GIT_COMMITTER_NAME: AGENT_IDENTITY.name,
     GIT_COMMITTER_EMAIL: AGENT_IDENTITY.email,
     JEST_MAX_WORKERS: config.jestWorkers,
-    ...foregroundOnlyBashEnv(config.idleTimeoutSeconds),
+    ...foregroundOnlyBashEnv(config.toolTimeoutSeconds),
   };
   Object.assign(env, provider.authEnv(config), extra);
   return env;
@@ -854,7 +847,7 @@ export class DockerSandboxRunner implements SandboxRunner {
                 teeChecks(chunk);
               },
             }),
-            this.deps.config.idleTimeoutSeconds,
+            this.liveness(container, this.deps.config.idleTimeoutSeconds),
           );
         } catch (cause) {
           throw new CheckFailure(command, tail.text(), cause);
@@ -1041,11 +1034,20 @@ export class DockerSandboxRunner implements SandboxRunner {
           input: prompt,
           onOutput: this.tee(attempt, `\n--- agent (${described}) ---\n`),
         }),
-        idleSeconds,
+        this.liveness(container, idleSeconds),
       );
     } catch (cause) {
       throw agentWaitFrom(cause, agent.provider.classify) ?? transientWaitFrom(cause) ?? cause;
     }
+  }
+
+  /** Silent but CPU-busy counts as alive; the stage wall clock is the hard stop. */
+  private liveness(container: string, idleTimeoutSeconds: number): IdleOptions {
+    return {
+      idleTimeoutSeconds,
+      wallClockSeconds: Math.max(this.deps.config.stageWallClockSeconds, idleTimeoutSeconds),
+      busy: containerActivityProbe(this.deps.runner, container, { onError: this.deps.log }).busy,
+    };
   }
 
   private requireWorktree(repo: TargetRepo, branch: string): string {

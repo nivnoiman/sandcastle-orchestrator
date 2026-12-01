@@ -50,6 +50,8 @@ export function testConfig(overrides: Partial<OrchestratorConfig> = {}): Orchest
     emptyStageRetries: 0,
     verify: TEST_PROJECT.verify,
     verifyServices: { ...TEST_VERIFY_SERVICES },
+    toolTimeoutSeconds: 3600,
+    stageWallClockSeconds: 10_800,
     ...overrides,
   };
 }

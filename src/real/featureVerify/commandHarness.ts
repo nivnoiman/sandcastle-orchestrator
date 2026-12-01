@@ -3,7 +3,7 @@ import type { TargetRepo } from "../../model/runModel.js";
 import { integrationBase, type CommandVerify } from "../../project/projectConfig.js";
 import { CommandFailure, runWithIdleTimeout, type CommandRunner } from "../commandRunner.js";
 import { execRequest, removeContainer, SANDBOX_WORKDIR, stageContainerName, startContainer, withContainerEnvFile } from "../docker.js";
-import { checkCommand, parseEnvFile, perRepoValue, resolveSandboxEnvFile, type OrchestratorConfig } from "../env.js";
+import { checkCommand, foregroundOnlyBashEnv, parseEnvFile, perRepoValue, resolveSandboxEnvFile, type OrchestratorConfig } from "../env.js";
 import type { FileSystemPort } from "../fileSystem.js";
 import { messageOf } from "../../messageOf.js";
 import type { VerifyWorktrees } from "../gitOps.js";
@@ -105,7 +105,7 @@ export class CommandVerifyHarness implements VerifyHarness {
     const env: Record<string, string> = { SANDCASTLE_REPORT_PATH: CONTAINER_REPORT_PATH, JEST_MAX_WORKERS: this.deps.config.jestWorkers };
     for (const repo of this.deps.involvedRepos) Object.assign(env, this.sandboxEnv(repo));
     const { provider } = resolveAgent(this.deps.config, "feature-verify");
-    Object.assign(env, provider.authEnv(this.deps.config));
+    Object.assign(env, provider.authEnv(this.deps.config), foregroundOnlyBashEnv(this.deps.config.toolTimeoutSeconds));
     this.claim(
       `container ${container}`,
       () =>

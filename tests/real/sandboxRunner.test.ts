@@ -184,10 +184,10 @@ describe("container composition", () => {
     expect(containerEnv(testConfig({ jestWorkers: "50%" }), CONTAINER_GIT_DIR)["JEST_MAX_WORKERS"]).toBe("50%");
   });
 
-  it("keeps long commands in the foreground: Bash timeout spans the idle budget, background tasks off", () => {
-    const env = containerEnv(testConfig({ idleTimeoutSeconds: 900 }), CONTAINER_GIT_DIR);
-    expect(env["BASH_DEFAULT_TIMEOUT_MS"]).toBe("900000");
-    expect(env["BASH_MAX_TIMEOUT_MS"]).toBe("900000");
+  it("keeps long commands in the foreground: Bash timeout is the tool timeout, not the idle budget, background tasks off", () => {
+    const env = containerEnv(testConfig({ idleTimeoutSeconds: 900, toolTimeoutSeconds: 3600 }), CONTAINER_GIT_DIR);
+    expect(env["BASH_DEFAULT_TIMEOUT_MS"]).toBe("3600000");
+    expect(env["BASH_MAX_TIMEOUT_MS"]).toBe("3600000");
     expect(env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"]).toBe("1");
   });
 
