@@ -1,5 +1,5 @@
 import { messageOf } from "../messageOf.js";
-import type { CommandRunner } from "./commandRunner.js";
+import { CommandTimeoutError, type CommandRunner } from "./commandRunner.js";
 
 /** Share of one core a container must burn between two samples to count as working. */
 const BUSY_CPU_SHARE = 0.05;
@@ -33,20 +33,14 @@ interface CpuSample {
   atMs: number;
 }
 
-/** cgroup v2 `cpu.stat` deltas via `docker exec` (present under Docker Desktop/WSL2), else `docker stats --no-stream`. */
+/**
+ * cgroup v2 `cpu.stat` deltas via `docker exec` (present under Docker Desktop/WSL2), else `docker stats --no-stream`.
+ * A timed-out cgroup read counts as not busy for that call; any other cgroup failure switches to `docker stats` for good.
+ */
 export function containerActivityProbe(runner: CommandRunner, container: string, options: ActivityProbeOptions = {}): ActivityProbe {
   const now = options.now ?? Date.now;
   let previous: CpuSample | undefined;
   let cgroupReadable = true;
-
-  const readCgroupUsage = (): number | undefined => {
-    try {
-      const { stdout } = runner.run({ command: "docker", args: ["exec", container, "cat", CGROUP_CPU_STAT], timeoutSeconds: PROBE_TIMEOUT_SECONDS });
-      return parseCpuStatUsage(stdout);
-    } catch {
-      return undefined;
-    }
-  };
 
   const cgroupBusy = (usageUsec: number): boolean => {
     const sample = { usageUsec, atMs: now() };
@@ -73,14 +67,27 @@ export function containerActivityProbe(runner: CommandRunner, container: string,
     }
   };
 
-  return {
-    busy: () => {
-      if (cgroupReadable) {
-        const usage = readCgroupUsage();
-        if (usage !== undefined) return cgroupBusy(usage);
-        cgroupReadable = false;
-      }
-      return statsBusy();
-    },
+  const fallBackToStats = (reason: string): boolean => {
+    cgroupReadable = false;
+    options.onError?.(`activity probe of ${container}: ${reason} — falling back to docker stats`);
+    return statsBusy();
   };
+
+  const cgroupProbe = (): boolean => {
+    let stdout: string;
+    try {
+      ({ stdout } = runner.run({ command: "docker", args: ["exec", container, "cat", CGROUP_CPU_STAT], timeoutSeconds: PROBE_TIMEOUT_SECONDS }));
+    } catch (cause) {
+      if (cause instanceof CommandTimeoutError) {
+        options.onError?.(`activity probe of ${container}: reading ${CGROUP_CPU_STAT} timed out: ${messageOf(cause)}`);
+        return false;
+      }
+      return fallBackToStats(`cannot read ${CGROUP_CPU_STAT}: ${messageOf(cause)}`);
+    }
+    const usage = parseCpuStatUsage(stdout);
+    if (usage === undefined) return fallBackToStats(`${CGROUP_CPU_STAT} has no usage_usec line`);
+    return cgroupBusy(usage);
+  };
+
+  return { busy: () => (cgroupReadable ? cgroupProbe() : statsBusy()) };
 }

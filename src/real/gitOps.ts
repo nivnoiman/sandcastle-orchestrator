@@ -109,14 +109,25 @@ function leftoverPaths(porcelain: string): string[] {
     .filter((path) => path.length > 0 && !LEFTOVER_EXCLUDED_PATHS.includes(path));
 }
 
-/** Commits whatever a killed agent left uncommitted, on the host; returns the paths it committed. */
-export function commitLeftovers(runner: CommandRunner, worktree: string, subject: string): string[] {
+export interface GitIdentity {
+  name: string;
+  email: string;
+}
+
+/** Commits whatever a killed agent left uncommitted, on the host, as `author`; returns the paths it committed. */
+export function commitLeftovers(runner: CommandRunner, worktree: string, subject: string, author: GitIdentity): string[] {
   const status = runner.run({ command: "git", args: ["status", "--porcelain", "--untracked-files=all"], cwd: worktree });
   const paths = leftoverPaths(status.stdout);
   if (paths.length === 0) return [];
   const excludes = LEFTOVER_EXCLUDED_PATHS.map((path) => `:(exclude)${path}`);
   runner.run({ command: "git", args: ["add", "--all", "--", ".", ...excludes], cwd: worktree });
-  runner.run({ command: "git", args: ["commit", "--no-verify", "-m", subject], cwd: worktree });
+  const env = {
+    GIT_AUTHOR_NAME: author.name,
+    GIT_AUTHOR_EMAIL: author.email,
+    GIT_COMMITTER_NAME: author.name,
+    GIT_COMMITTER_EMAIL: author.email,
+  };
+  runner.run({ command: "git", args: ["commit", "--no-verify", "-m", subject], cwd: worktree, env });
   return paths;
 }
 

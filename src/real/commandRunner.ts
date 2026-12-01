@@ -1,3 +1,4 @@
+import { MAX_TIMER_SECONDS } from "../project/selfHealingConfig.js";
 import { hostGitEnv } from "./gitGuard.js";
 import { execFileSync, spawn } from "node:child_process";
 
@@ -217,6 +218,9 @@ function idleOptions(idle: number | IdleOptions): IdleOptions {
   }
   if (!(options.wallClockSeconds >= options.idleTimeoutSeconds)) {
     throw new Error(`wallClockSeconds must be at least the idle timeout, got ${options.wallClockSeconds}`);
+  }
+  if (Number.isFinite(options.wallClockSeconds) && options.wallClockSeconds > MAX_TIMER_SECONDS) {
+    throw new Error(`wallClockSeconds must be at most ${MAX_TIMER_SECONDS}, got ${options.wallClockSeconds}`);
   }
   return options;
 }

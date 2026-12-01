@@ -812,6 +812,7 @@ describe("salvage pass", () => {
 
     expect(runner.find("git add --all")?.args).toEqual(["add", "--all", "--", ".", ":(exclude).env"]);
     expect(runner.find("git commit --no-verify")?.args.at(-1)).toBe("feat: uncommitted work left when the develop agent idle-timed out");
+    expect(runner.find("git commit --no-verify")?.env).toMatchObject({ GIT_AUTHOR_NAME: "sandcastle agent", GIT_COMMITTER_NAME: "sandcastle agent" });
     const agentLines = runner.lines.flatMap((line, index) => (line.includes("claude -p") ? [index] : []));
     const committedAt = runner.lines.findIndex((line) => line.startsWith("git commit --no-verify"));
     expect(committedAt).toBeGreaterThan(agentLines[0] ?? Number.POSITIVE_INFINITY);

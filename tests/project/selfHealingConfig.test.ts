@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSelfHealing, STAGE_WALL_CLOCK_DEFAULT, TOOL_TIMEOUT_DEFAULT } from "../../src/project/selfHealingConfig.js";
+import { MAX_TIMER_SECONDS, parseSelfHealing, STAGE_WALL_CLOCK_DEFAULT, TOOL_TIMEOUT_DEFAULT } from "../../src/project/selfHealingConfig.js";
 
 describe("self-healing config", () => {
   it("defaults the Bash tool timeout to an hour and the stage wall clock to three", () => {
@@ -10,7 +10,8 @@ describe("self-healing config", () => {
 
   it("takes whole positive seconds and rejects anything else", () => {
     expect(parseSelfHealing({ toolTimeoutSeconds: 1800, stageWallClockSeconds: 7200 })).toMatchObject({ toolTimeoutSeconds: 1800, stageWallClockSeconds: 7200 });
-    expect(() => parseSelfHealing({ toolTimeoutSeconds: 0 })).toThrow("toolTimeoutSeconds must be a positive whole number of seconds, got 0");
+    expect(() => parseSelfHealing({ toolTimeoutSeconds: 0 })).toThrow(`toolTimeoutSeconds must be a whole number of seconds from 1 to ${MAX_TIMER_SECONDS}, got 0`);
     expect(() => parseSelfHealing({ stageWallClockSeconds: "3h" })).toThrow(/stageWallClockSeconds/);
+    expect(() => parseSelfHealing({ stageWallClockSeconds: MAX_TIMER_SECONDS + 1 })).toThrow(/stageWallClockSeconds/);
   });
 });
