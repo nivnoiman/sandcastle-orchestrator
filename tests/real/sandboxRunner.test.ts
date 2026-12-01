@@ -790,6 +790,42 @@ describe("the gate conflict resolve pass", () => {
   });
 });
 
+describe("Doctor run", () => {
+  const DOCTOR = {
+    itemNumber: 17,
+    stage: "develop",
+    repo: "api" as const,
+    branch: BRANCH,
+    integrationBranch: INTEGRATION,
+    failureKind: "empty-stage" as const,
+    reason: "develop stage failed",
+    detail: "no commits landed",
+    round: 1,
+    attempts: 0,
+  };
+  const answer = (text: string) => JSON.stringify({ type: "result", is_error: false, result: text });
+
+  it("runs claude opus on a throwaway copy of the branch and reports its verdict", async () => {
+    const { runner, sandbox, completion } = harness({ commits: 1 });
+    runner.respond(/claude -p/, answer('Backgrounded tests.\n```json\n{"risk":"low","why":"tests backgrounded","action":"retry"}\n```'));
+    sandbox.spawnDoctor(DOCTOR);
+    const result = await completion;
+
+    expect(result).toMatchObject({ itemNumber: 17, stage: "develop", outcome: "success", verdict: { action: "retry", risk: "low" } });
+    const agent = runner.find(/claude -p/);
+    expect(agent?.line).toContain("--model opus");
+    expect(agent?.input).toContain("sandcastle Doctor");
+    expect(runner.lines.some((line) => line.includes(copyWorkspaceCommand()))).toBe(true);
+  });
+
+  it("fails the Doctor completion when its answer carries no verdict", async () => {
+    const { runner, sandbox, completion } = harness({ commits: 1 });
+    runner.respond(/claude -p/, answer("I am not sure."));
+    sandbox.spawnDoctor(DOCTOR);
+    expect(await completion).toMatchObject({ outcome: "failure", detail: expect.stringMatching(/no ```json verdict fence/) });
+  });
+});
+
 describe("salvage pass", () => {
   it("runs a constrained second pass when the agent idles out with commits on the branch", async () => {
     vi.useFakeTimers();

@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { parseFrontmatter, setFrontmatterKey, type FrontmatterData, type FrontmatterValue } from "./frontmatter.js";
+import { parseFrontmatter, setFrontmatterKey, splitDocument, type FrontmatterData, type FrontmatterValue } from "./frontmatter.js";
+import { stripCriterionLines } from "../criteria.js";
 
 export const SCRATCH_FOLDER = ".scratch";
 export const ISSUES_FOLDER = "issues";
@@ -206,6 +207,32 @@ export class LocalIssueStore {
 
   comments(number: number): string[] {
     return splitComments(this.find(number).body).comments;
+  }
+
+  /** Writes the feature's next item file; returns the new item's number. */
+  createItem(parentNumber: number, input: { title: string; body: string; labels: string[]; repo: string }): number {
+    const feature = this.feature(parentNumber);
+    const ordinal = Math.max(0, ...feature.items.map((item) => item.ordinal)) + 1;
+    if (ordinal >= PARENT_NUMBER_STRIDE) throw new Error(`feature "${feature.slug}" already holds ${PARENT_NUMBER_STRIDE - 1} issues`);
+    const dir = dirname(feature.parent.path);
+    const path = join(dir, `${String(ordinal).padStart(2, "0")}-${featureSlug(input.title)}.md`);
+    const withLabels = setFrontmatterKey(`# ${input.title.trim()}\n\n${input.body.trim()}\n`, "labels", input.labels);
+    writeFileSync(path, setFrontmatterKey(withLabels, "repo", input.repo), { encoding: "utf8", flag: "wx" });
+    return parentNumber + ordinal;
+  }
+
+  /** Strips matching lines from an issue's own text, never from its frontmatter or engine comments; returns how many went. */
+  stripText(number: number, criteria: readonly string[]): number {
+    const path = this.find(number).path;
+    const current = readFileSync(path, "utf8");
+    const { frontmatter, body } = splitDocument(current);
+    const head = current.slice(0, current.length - body.length);
+    const commentAt = body.search(/^## Sandcastle comment/m);
+    const text = commentAt === -1 ? body : body.slice(0, commentAt);
+    const stripped = stripCriterionLines(text, criteria);
+    if (stripped.removed === 0) return 0;
+    writeFileAtomic(path, `${frontmatter ? head : ""}${stripped.text}${commentAt === -1 ? "" : body.slice(commentAt)}`);
+    return stripped.removed;
   }
 }
 

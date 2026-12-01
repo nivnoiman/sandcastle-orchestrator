@@ -1,5 +1,6 @@
 import { isFixedStageLabel, isStageLabel, type GhClient, type MergedPullRequest, type StageLabel } from "../engine/adapters.js";
-import type { CreateDraftPrInput, PullRequestRef, PullRequestSeam, TrackerItemReader } from "../tracker/types.js";
+import type { CreateDraftPrInput, HumanStep, PullRequestRef, PullRequestSeam, TrackerItemReader } from "../tracker/types.js";
+import { issueNumberFromUrl, stripCriterionLines } from "../tracker/criteria.js";
 import type { TargetRepo } from "../model/runModel.js";
 import { integrationBase, repoSlug } from "../project/projectConfig.js";
 import type { CommandRunner } from "./commandRunner.js";
@@ -154,6 +155,34 @@ export class RealGhClient implements GhClient, TrackerItemReader, PullRequestSea
   closeIssue(itemNumber: number, mergedPullRequestUrl: string): void {
     this.comment(itemNumber, closingComment(mergedPullRequestUrl));
     this.gh(["issue", "close", String(itemNumber), "--repo", this.deps.hubRepo]);
+  }
+
+  createHumanStep(step: HumanStep): number {
+    const hub = this.deps.hubRepo;
+    const { stdout } = this.deps.runner.run({
+      command: "gh",
+      args: ["issue", "create", "--repo", hub, "--title", step.title, "--body-file", "-", "--label", "ready-for-human", "--label", `repo:${step.repo}`],
+      input: step.body,
+    });
+    const number = issueNumberFromUrl(stdout);
+    const id = this.gh(["api", `repos/${hub}/issues/${number}`, "--jq", ".id"]).stdout.trim();
+    this.gh(["api", "-X", "POST", `repos/${hub}/issues/${step.parentNumber}/sub_issues`, "-F", `sub_issue_id=${id}`]);
+    this.deps.log(`opened human step #${number} under #${step.parentNumber}`);
+    return number;
+  }
+
+  stripCriteria(itemNumber: number, criteria: readonly string[]): number {
+    const { stdout } = this.gh(["issue", "view", String(itemNumber), "--repo", this.deps.hubRepo, "--json", "body"]);
+    const parsed: unknown = JSON.parse(stdout.trim() || "{}");
+    const body = typeof parsed === "object" && parsed !== null && typeof (parsed as { body?: unknown }).body === "string" ? (parsed as { body: string }).body : "";
+    const stripped = stripCriterionLines(body, criteria);
+    if (stripped.removed === 0) return 0;
+    this.deps.runner.run({
+      command: "gh",
+      args: ["issue", "edit", String(itemNumber), "--repo", this.deps.hubRepo, "--body-file", "-"],
+      input: stripped.text,
+    });
+    return stripped.removed;
   }
 
   findPullRequest(repo: TargetRepo, branch: string, baseBranch?: string): PullRequestRef | undefined {

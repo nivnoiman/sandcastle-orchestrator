@@ -2,6 +2,7 @@ import type { PullRequestSeam, TrackerWriter } from "../tracker/types.js";
 import type { TargetRepo } from "../model/runModel.js";
 import { BUILTIN_AGENT_STAGES, type BuiltinAgentStage } from "../project/stagesConfig.js";
 import type { FailureKind } from "./failureKind.js";
+import type { DoctorRequest, DoctorVerdict } from "./doctor.js";
 
 /** The built-in agent stages; a project's chain may add custom ones (`stages` in config.json). */
 export const AGENT_STAGES = BUILTIN_AGENT_STAGES;
@@ -51,6 +52,8 @@ export interface StageCompletion {
   resumeAt?: number;
   resolved?: boolean;
   failureKind?: FailureKind;
+  /** A Doctor run's diagnosis; a Doctor completion without one failed to diagnose. */
+  verdict?: DoctorVerdict;
 }
 
 export const STAGE_LABELS = [
@@ -134,6 +137,8 @@ export interface SandboxRunner {
   spawnStage(request: SpawnRequest): void;
   spawnCommandStage(request: CommandStageRequest): void;
   spawnResolve(request: ResolveRequest): void;
+  /** Runs the read-only Doctor on a failure the recovery policy could not cure; completes with `verdict`. */
+  spawnDoctor(request: DoctorRequest): void;
   kill(itemNumber: number): void;
 }
 

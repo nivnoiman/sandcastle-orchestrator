@@ -74,7 +74,7 @@ describe("engine recovery", () => {
     expect(run.adapters.log).not.toContain("label-add #17 sc:needs-human");
   });
 
-  it("parks for a human once retries are spent and the Doctor is not wired", () => {
+  it("hands over to the Doctor once the retries are spent", () => {
     const run = recoveringRun();
     run.engine.start();
     run.fail(17, "idle-timeout");
@@ -83,9 +83,9 @@ describe("engine recovery", () => {
     run.advance(10 * MINUTE);
     run.fail(17, "idle-timeout");
 
-    expect(run.item()).toMatchObject({ phase: "parked", failureKind: "idle-timeout", gate: "budget-exhausted" });
+    expect(run.item()).toMatchObject({ phase: "waiting", waitReason: "doctor", failureKind: "idle-timeout" });
     const ledger = run.engine.recoveryView().ledger.map((entry) => `${entry.action}:${entry.attempt}`);
-    expect(ledger).toEqual(["retry:1", "retry:2", "park:2"]);
+    expect(ledger).toEqual(["retry:1", "retry:2", "doctor:1"]);
   });
 
   it("lowers the worker cap by one for half an hour without stacking", () => {
@@ -175,7 +175,11 @@ describe("engine recovery", () => {
 
   it("continues counting from the hub sentinels after a crash", () => {
     const adapters = new RecordingAdapters();
-    const resumed: ResumeEvidence = { ...evidence({ itemNumber: 17, stageLabels: ["sc:developing"] }), recoveryAttempts: { "idle-timeout": 2 } };
+    const resumed: ResumeEvidence = {
+      ...evidence({ itemNumber: 17, stageLabels: ["sc:developing"] }),
+      recoveryAttempts: { "idle-timeout": 2 },
+      doctorConsulted: ["idle-timeout"],
+    };
     const engine = Engine.resume(testModel([testItem(17, "api")]), adapters, [resumed], {
       workerCap: 1,
       recovery: DEFAULT_RECOVERY,
@@ -184,7 +188,8 @@ describe("engine recovery", () => {
     engine.handleStageCompletion({ itemNumber: 17, stage: "develop", outcome: "failure", failureKind: "idle-timeout" });
 
     expect(engine.view()[0]).toMatchObject({ phase: "parked", gate: "budget-exhausted" });
-    expect(engine.recoveryView().budgetLeft).toBe(2);
+    expect(adapters.doctors).toEqual([]);
+    expect(engine.recoveryView().budgetLeft).toBe(1);
   });
 
   it("restores a parked item's reason, kind and gate from its park sentinel", () => {

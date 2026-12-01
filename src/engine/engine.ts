@@ -12,6 +12,7 @@ import {
   type StageName,
   type WaitReason,
 } from "./adapters.js";
+import { doctorComment, gateRisk, type DoctorVerdict } from "./doctor.js";
 import { rebaseFailureKind, type FailureKind } from "./failureKind.js";
 import type { HumanGate } from "./humanGate.js";
 import {
@@ -72,6 +73,7 @@ interface ItemState {
   gate: HumanGate | undefined;
   recoveryAttempts: Partial<Record<FailureKind, number>>;
   doctorConsulted: FailureKind[];
+  doctorCase: DoctorCase | undefined;
   wait: WaitState | undefined;
   pullRequestUrl: string | undefined;
   transientRetries: number;
@@ -79,6 +81,16 @@ interface ItemState {
   reworkLimit: number;
   reworkBriefs: ReworkBrief[];
 }
+
+interface DoctorCase {
+  reason: string;
+  detail: string | undefined;
+  kind: FailureKind;
+  round: number;
+}
+
+/** After a split the tracker holds a new body; the retry waits one poll so its prompt reads it. */
+export const SPLIT_SETTLE_MS = 60_000;
 
 export interface EngineOptions {
   workerCap: number;
@@ -150,6 +162,11 @@ function rebaseFailureDetail(cause: unknown): string {
   const files = cause.files.length > 0 ? ["", "conflicting files:", ...cause.files.map((file) => `- ${file}`)] : [];
   const output = cause.gitOutput.trim();
   return [cause.message, ...files, ...(output ? ["", output] : [])].join("\n");
+}
+
+function joinDetail(first: string | undefined, second: string | undefined): string | undefined {
+  const parts = [first?.trim(), second?.trim()].filter((part): part is string => Boolean(part));
+  return parts.length > 0 ? parts.join("\n\n") : undefined;
 }
 
 function slugify(title: string): string {
@@ -324,6 +341,11 @@ export class Engine {
   handleStageCompletion(completion: StageCompletion): void {
     const state = this.states.get(completion.itemNumber);
     if (!state) throw new Error(`completion for unknown item #${completion.itemNumber}`);
+    if (state.phase === "waiting" && state.wait?.reason === "doctor") {
+      this.handleDoctorCompletion(state, completion);
+      this.fillSlots();
+      return;
+    }
     if (state.phase !== "running") {
       throw new Error(`completion for #${completion.itemNumber} but its phase is "${state.phase}"`);
     }
@@ -563,6 +585,7 @@ export class Engine {
       gate: undefined,
       recoveryAttempts: {},
       doctorConsulted: [],
+      doctorCase: undefined,
       wait: undefined,
       pullRequestUrl: undefined,
       transientRetries: 0,
@@ -692,16 +715,134 @@ export class Engine {
       return;
     }
     if (decision.kind === "doctor") {
-      this.consultDoctor(state, reason, detail, kind, history.attempts);
+      this.consultDoctor(state, reason, detail, kind);
       return;
     }
     this.record(state, kind, "park", history.attempts, reason);
     this.park(state, reason, detail, kind, decision.gate);
   }
 
-  private consultDoctor(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind, attempts: number): void {
-    this.record(state, kind, "park", attempts, reason);
-    this.park(state, reason, detail, kind, "budget-exhausted");
+  private consultDoctor(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind): void {
+    const itemNumber = state.item.number;
+    const round = state.doctorConsulted.length + 1;
+    state.doctorConsulted = [...state.doctorConsulted, kind];
+    this.budgetSpent += 1;
+    state.doctorCase = { reason, detail, kind, round };
+    state.parkReason = undefined;
+    state.gate = undefined;
+    state.failureKind = kind;
+    state.wait = { reason: "doctor", resumeAt: undefined };
+    this.moveTo(state, "waiting");
+    this.record(state, kind, "doctor", round, reason);
+    this.adapters.ui.note(itemNumber, `${reason} (${kind}) — retries spent, consulting the Doctor (round ${round})`);
+    try {
+      this.adapters.sandbox.spawnDoctor({
+        itemNumber,
+        stage: this.stages[state.nextStageIndex]?.name ?? "develop",
+        repo: state.item.repo,
+        branch: state.branch,
+        integrationBranch: this.integrationBranch,
+        failureKind: kind,
+        reason,
+        detail,
+        round,
+        attempts: state.recoveryAttempts[kind] ?? 0,
+      });
+    } catch (cause) {
+      state.doctorCase = undefined;
+      state.wait = undefined;
+      this.park(state, `${reason} — the Doctor could not start`, joinDetail(messageOf(cause), detail), kind, "budget-exhausted");
+    }
+  }
+
+  private handleDoctorCompletion(state: ItemState, completion: StageCompletion): void {
+    const doctorCase = state.doctorCase;
+    if (!doctorCase) throw new Error(`#${state.item.number} waits on the Doctor but carries no case for it`);
+    state.doctorCase = undefined;
+    state.wait = undefined;
+    const verdict = completion.outcome === "success" ? completion.verdict : undefined;
+    if (!verdict) {
+      this.park(
+        state,
+        `${doctorCase.reason} — the Doctor gave no usable verdict`,
+        joinDetail(completion.detail, doctorCase.detail),
+        doctorCase.kind,
+        "budget-exhausted",
+      );
+      return;
+    }
+    const gated = gateRisk(verdict);
+    this.commentQuietly(state, doctorComment(doctorCase.round, doctorCase.kind, gated), "the Doctor's verdict");
+    this.adapters.ui.note(state.item.number, `Doctor: ${gated.action} at ${gated.risk} risk — ${gated.why}`);
+    this.applyVerdict(state, doctorCase, gated);
+  }
+
+  private applyVerdict(state: ItemState, doctorCase: DoctorCase, verdict: DoctorVerdict): void {
+    switch (verdict.action) {
+      case "retry":
+        this.resumeAfterDoctor(state);
+        return;
+      case "retry-with-brief":
+        state.failureKind = undefined;
+        this.sendBackToDevelop(state, { source: "doctor", story: verdict.brief });
+        return;
+      case "apply-default":
+        this.commentQuietly(state, `sandcastle applied the default the item states for its open question: ${verdict.decision}`, "the applied default");
+        this.resumeAfterDoctor(state);
+        return;
+      case "split":
+        this.splitHumanStep(state, doctorCase, verdict);
+        return;
+      case "merge-infra-only":
+        this.mergeInfraOnly(state, doctorCase, verdict);
+        return;
+      case "escalate":
+        this.park(state, `${doctorCase.reason} — the Doctor asks: ${verdict.question}`, doctorCase.detail, doctorCase.kind, verdict.gate);
+        return;
+    }
+  }
+
+  private resumeAfterDoctor(state: ItemState): void {
+    state.failureKind = undefined;
+    state.resolveAttempted = false;
+    state.conflictFiles = [];
+    this.moveTo(state, "awaiting");
+  }
+
+  private splitHumanStep(state: ItemState, doctorCase: DoctorCase, verdict: Extract<DoctorVerdict, { action: "split" }>): void {
+    const itemNumber = state.item.number;
+    try {
+      const step = this.adapters.gh.createHumanStep({
+        parentNumber: this.parentNumber,
+        repo: state.item.repo,
+        title: verdict.humanTitle,
+        body: `${verdict.humanBody}\n\nSplit off #${itemNumber} by the sandcastle Doctor: only a human can do this step.`,
+      });
+      const stripped = this.adapters.gh.stripCriteria(itemNumber, verdict.strippedCriteria);
+      this.adapters.ui.note(itemNumber, `Doctor split the human step into #${step} and stripped ${stripped} line(s) from #${itemNumber}; retrying the rest`);
+    } catch (cause) {
+      this.park(state, `${doctorCase.reason} — the Doctor's split failed`, joinDetail(messageOf(cause), doctorCase.detail), doctorCase.kind, "decision");
+      return;
+    }
+    state.failureKind = undefined;
+    state.wait = { reason: "recovery", resumeAt: this.clock() + SPLIT_SETTLE_MS };
+    this.moveTo(state, "waiting");
+  }
+
+  private mergeInfraOnly(state: ItemState, doctorCase: DoctorCase, verdict: Extract<DoctorVerdict, { action: "merge-infra-only" }>): void {
+    if (this.stages[state.nextStageIndex]?.kind !== "verify") {
+      this.park(
+        state,
+        `${doctorCase.reason} — the Doctor proposed merging, but only a red verify gate can merge as infrastructure-only`,
+        verdict.evidence,
+        doctorCase.kind,
+        "decision",
+      );
+      return;
+    }
+    this.commentQuietly(state, `sandcastle merges despite the red gate — infrastructure only: ${verdict.evidence}`, "the infra-only merge note");
+    state.failureKind = undefined;
+    this.mergeItem(state);
   }
 
   private scheduleRetry(state: ItemState, reason: string, kind: FailureKind, decision: Extract<RecoveryDecision, { kind: "retry" }>): void {
@@ -953,6 +1094,7 @@ export class Engine {
     state.gate = undefined;
     state.recoveryAttempts = {};
     state.doctorConsulted = [];
+    state.doctorCase = undefined;
     state.wait = undefined;
     state.resolveAttempted = false;
     state.conflictFiles = [];
