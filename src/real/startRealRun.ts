@@ -120,6 +120,7 @@ export async function startParentRun(host: ControlPlaneHost, options: ParentRunO
       stages: config.stages,
       slots,
       hold: plane.hold,
+      recovery: activeProject().selfHealing.recovery,
     });
     engineRef = engine;
     bundle.attach(engine);
@@ -133,6 +134,7 @@ export async function startParentRun(host: ControlPlaneHost, options: ParentRunO
       stageLabels: (itemNumber) => bundle.gh.stageLabels(itemNumber),
       remoteRefExists: (repo, branch) => bundle.git.remoteRefExists(repo, branch),
       findPullRequest: (repo, branch, baseBranch) => bundle.gh.findPullRequest(repo, branch, baseBranch),
+      issueComments: (itemNumber) => bundle.gh.issueComments(itemNumber),
       warn: bundle.adapters.ui.warn,
     });
     if (evidence.some((entry) => entry.stageLabels.length > 0 || entry.auditedStageIndex > 0)) {

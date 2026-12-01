@@ -51,7 +51,7 @@ import {
 import { bootstrapScript, checkCommand, foregroundOnlyBashEnv, salvageIdleTimeout, stageCheckCommands, type OrchestratorConfig } from "./env.js";
 import { buildStageCheckFixPrompt, installPrePushHookCommand, STAGE_HOOKS_GIT_ENV, stageChecksNote } from "./stageGate.js";
 import type { FileSystemPort } from "./fileSystem.js";
-import { commitLeftovers, commitSubjectsAhead, countCommitsAhead, isRebasedOnto, resolveGitDir, type GitIdentity } from "./gitOps.js";
+import { AGENT_IDENTITY, commitLeftovers, commitSubjectsAhead, countCommitsAhead, isRebasedOnto, resolveGitDir } from "./gitOps.js";
 import type { PullRequestOps } from "./ghClient.js";
 import { CONTAINER_HOME, repoRoot, toDockerPath, worktreePath, type SandcastleLayout } from "./paths.js";
 import {
@@ -100,7 +100,6 @@ export const CONTAINER_LOCAL_ENTRIES = ["node_modules", ".jest-cache"] as const;
 export type WorkspaceMode = "bind" | "copy";
 
 const GIT_DIR_MARKER = "/.git/";
-const AGENT_IDENTITY: GitIdentity = { name: "sandcastle agent", email: "noreply@anthropic.com" };
 
 export interface SandboxRunnerDeps {
   runner: CommandRunner;

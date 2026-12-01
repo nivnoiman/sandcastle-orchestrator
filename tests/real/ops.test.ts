@@ -14,6 +14,7 @@ function item(overrides: Partial<UiItem> & { number: number }): UiItem {
     blockers: [],
     parkReason: undefined,
     failureKind: undefined,
+    gate: undefined,
     waitReason: undefined,
     resumeAt: undefined,
     pullRequestUrl: undefined,

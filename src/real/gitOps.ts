@@ -101,6 +101,7 @@ export function countCommitsAhead(
 
 const UNTRACKED_SANDBOX_ENV_FILE = ".env";
 const NEVER_STAGED_LEFTOVER_PATHS: readonly string[] = [UNTRACKED_SANDBOX_ENV_FILE];
+export const LEFTOVER_COMMIT_SUBJECT = "chore: commit what a killed stage left uncommitted";
 
 function leftoverPaths(porcelain: string): string[] {
   return porcelain
@@ -113,6 +114,8 @@ export interface GitIdentity {
   name: string;
   email: string;
 }
+
+export const AGENT_IDENTITY: GitIdentity = { name: "sandcastle agent", email: "noreply@anthropic.com" };
 
 /** Commits whatever a killed agent left uncommitted, on the host, as `author`; returns the paths it committed. */
 export function commitLeftovers(runner: CommandRunner, worktree: string, subject: string, author: GitIdentity): string[] {
@@ -208,6 +211,14 @@ export class RealGitOps implements GitBranchOps {
 
   remoteRefExists(repo: TargetRepo, branch: string): boolean {
     return this.remoteBranchExists(this.repoDir(repo), branch);
+  }
+
+  commitLeftovers(repo: TargetRepo, branch: string): string[] {
+    const target = worktreePath(this.deps.layout, repo, branch);
+    if (!this.deps.fs.exists(target)) return [];
+    const paths = commitLeftovers(this.deps.runner, target, LEFTOVER_COMMIT_SUBJECT, AGENT_IDENTITY);
+    if (paths.length > 0) this.deps.log(`[${repo}] committed ${paths.length} leftover file(s) on ${branch}`);
+    return paths;
   }
 
   rebaseOntoIntegration(repo: TargetRepo, branch: string, integrationBranch: string): void {

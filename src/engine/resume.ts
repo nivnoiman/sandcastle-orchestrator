@@ -1,6 +1,8 @@
 import type { Admission } from "../model/runModel.js";
 import { DEFAULT_STAGES } from "../project/stagesConfig.js";
 import type { ReworkBrief, StageLabel, StageName } from "./adapters.js";
+import type { FailureKind } from "./failureKind.js";
+import type { ParkRecord } from "./parkComment.js";
 import { stageIndexForLabel, type StageSpec } from "./stageChain.js";
 
 export interface ResumeEvidence {
@@ -11,6 +13,11 @@ export interface ResumeEvidence {
   pullRequestMerged: boolean;
   auditedStageIndex: number;
   reworkBriefs?: ReworkBrief[];
+  /** Auto-retries recorded on the hub since the item was last parked, per failure kind. */
+  recoveryAttempts?: Partial<Record<FailureKind, number>>;
+  doctorConsulted?: FailureKind[];
+  /** The latest park sentinel: what a crash must not forget about a parked item. */
+  park?: ParkRecord;
 }
 
 export type ResumePlacement =

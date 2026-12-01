@@ -13,9 +13,23 @@ import {
   type WaitReason,
 } from "./adapters.js";
 import { rebaseFailureKind, type FailureKind } from "./failureKind.js";
+import type { HumanGate } from "./humanGate.js";
+import {
+  decide,
+  LOWER_CAP_MS,
+  RECOVERY_OFF,
+  recoveryComment,
+  resolvePolicies,
+  RUN_BUDGET_PER_ITEM,
+  type LedgerEntry,
+  type RecoveryAdjust,
+  type RecoveryDecision,
+  type RecoveryPolicy,
+  type RecoverySettings,
+} from "./recovery.js";
 import { RunHold, type HoldState } from "./hold.js";
 import { OperatorError } from "./operatorError.js";
-import { parkComment } from "./parkComment.js";
+import { parkComment, type ParkRecord } from "./parkComment.js";
 import { resumePlacement, type ResumeEvidence } from "./resume.js";
 import { REWORK_LIMIT_DEFAULT, reworkComment, reworkLimitDetail } from "./rework.js";
 import { activeStageChain, commandFor, runningStageLabel, stageNames, type StageSpec } from "./stageChain.js";
@@ -53,6 +67,9 @@ interface ItemState {
   warned: string | undefined;
   parkReason: string | undefined;
   failureKind: FailureKind | undefined;
+  gate: HumanGate | undefined;
+  recoveryAttempts: Partial<Record<FailureKind, number>>;
+  doctorConsulted: FailureKind[];
   wait: WaitState | undefined;
   pullRequestUrl: string | undefined;
   transientRetries: number;
@@ -70,6 +87,16 @@ export interface EngineOptions {
   stages?: readonly StageSpec[];
   /** Epoch ms clock stamping the Phase Clock; defaults to `Date.now`. */
   now?: () => number;
+  /** Self-healing policies (ADR 0005); left out, or `enabled: false`, every failure parks as before. */
+  recovery?: RecoverySettings;
+}
+
+export interface RecoveryView {
+  enabled: boolean;
+  budget: number;
+  budgetLeft: number;
+  capLoweredUntil: string | undefined;
+  ledger: LedgerEntry[];
 }
 
 export interface ItemView {
@@ -86,6 +113,7 @@ export interface ItemView {
   blockers: number[];
   parkReason: string | undefined;
   failureKind: FailureKind | undefined;
+  gate: HumanGate | undefined;
   waitReason: WaitReason | undefined;
   resumeAt: string | undefined;
   pullRequestUrl: string | undefined;
@@ -186,6 +214,8 @@ function labelTargetFor(state: ItemState, stages: readonly StageSpec[]): LabelTa
 export const RATE_LIMIT_FALLBACK_MS = 5 * 60_000;
 
 export function waitMessage(wait: WaitState): string {
+  if (wait.reason === "recovery") return "waiting — sandcastle retries the failed stage on its own (self-healing)";
+  if (wait.reason === "doctor") return "waiting — the Doctor is diagnosing the failure";
   if (wait.reason === "transient") {
     return "waiting — a transient infrastructure failure (network, GitHub or the Claude API); sandcastle retries the stage on its own with backoff";
   }
@@ -209,6 +239,12 @@ export class Engine {
   private readonly runHold: RunHold;
   private readonly stages: readonly StageSpec[];
   private readonly clock: () => number;
+  private recoveryOn: boolean;
+  private readonly policies: Record<FailureKind, RecoveryPolicy>;
+  private readonly runBudget: number | undefined;
+  private budgetSpent = 0;
+  private readonly ledger: LedgerEntry[] = [];
+  private capLoweredUntil: number | undefined;
 
   constructor(
     model: RunModel,
@@ -223,6 +259,10 @@ export class Engine {
     this.runHold = options.hold ?? new RunHold();
     this.stages = options.stages ?? activeStageChain();
     this.clock = options.now ?? Date.now;
+    const recovery = options.recovery ?? RECOVERY_OFF;
+    this.recoveryOn = recovery.enabled;
+    this.policies = resolvePolicies(recovery.policies);
+    this.runBudget = recovery.runBudget;
     for (const item of model.items) this.states.set(item.number, this.freshState(item));
     for (const state of this.states.values()) this.setPhase(state, this.initialPhase(state.item));
   }
@@ -303,7 +343,7 @@ export class Engine {
     } else if (completion.outcome === "failure" && completion.rework) {
       this.sendBackToDevelop(state, completion.rework);
     } else if (completion.outcome === "failure") {
-      this.park(
+      this.recover(
         state,
         this.failureReason(state, completion.stage),
         this.failureDetail(state, completion.detail),
@@ -325,7 +365,7 @@ export class Engine {
     }
     this.adapters.sandbox.kill(itemNumber);
     this.freeSlot();
-    this.park(state, CANCEL_REASON, undefined, "cancelled");
+    this.park(state, CANCEL_REASON, undefined, "cancelled", undefined);
     this.fillSlots();
   }
 
@@ -367,6 +407,8 @@ export class Engine {
       this.adapters.ui.note(undefined, "usage window reopened — resuming the stages that were waiting on it");
     }
     this.releaseTransientWaits(nowMs);
+    this.releaseRecoveryWaits(nowMs);
+    this.restoreCap(nowMs);
     if (this.runHold.reason === undefined) {
       for (const state of this.statesByNumber()) {
         if (state.phase !== "waiting" || state.wait?.reason !== "rate-limit") continue;
@@ -426,6 +468,28 @@ export class Engine {
     return this.workerCap;
   }
 
+  /** The worker cap in force: one lower for a while after a recovery that asked for less load. */
+  effectiveCap(): number {
+    if (this.capLoweredUntil === undefined || this.clock() >= this.capLoweredUntil) return this.workerCap;
+    return Math.max(1, this.workerCap - 1);
+  }
+
+  setRecoveryEnabled(enabled: boolean): void {
+    if (this.recoveryOn === enabled) return;
+    this.recoveryOn = enabled;
+    this.adapters.ui.note(undefined, enabled ? "self-healing on — failures retry by policy before they park" : "self-healing off — every failure parks for a human");
+  }
+
+  recoveryView(): RecoveryView {
+    return {
+      enabled: this.recoveryOn,
+      budget: this.budget(),
+      budgetLeft: this.budgetLeft(),
+      capLoweredUntil: this.capLoweredUntil === undefined ? undefined : new Date(this.capLoweredUntil).toISOString(),
+      ledger: [...this.ledger],
+    };
+  }
+
   running(): number {
     return this.runningCount;
   }
@@ -453,6 +517,7 @@ export class Engine {
       blockers: this.blockersOf(state.item),
       parkReason: state.parkReason,
       failureKind: state.failureKind,
+      gate: state.gate,
       waitReason: state.wait?.reason,
       resumeAt: state.wait?.resumeAt === undefined ? undefined : new Date(state.wait.resumeAt).toISOString(),
       pullRequestUrl: state.pullRequestUrl,
@@ -489,6 +554,9 @@ export class Engine {
       warned: undefined,
       parkReason: undefined,
       failureKind: undefined,
+      gate: undefined,
+      recoveryAttempts: {},
+      doctorConsulted: [],
       wait: undefined,
       pullRequestUrl: undefined,
       transientRetries: 0,
@@ -501,7 +569,7 @@ export class Engine {
   private sendBackToDevelop(state: ItemState, request: ReworkRequest): void {
     const brief: ReworkBrief = { round: state.reworkRound + 1, source: request.source, story: request.story };
     if (state.reworkRound >= state.reworkLimit) {
-      this.park(
+      this.recover(
         state,
         `rework limit reached — ${request.source} still fails after ${state.reworkRound} rework round(s)`,
         reworkLimitDetail([...state.reworkBriefs, brief], state.reworkLimit),
@@ -547,7 +615,7 @@ export class Engine {
 
   private holdTransient(state: ItemState, reason: string, detail: string | undefined): void {
     if (state.transientRetries >= TRANSIENT_BACKOFF_MS.length) {
-      this.park(state, `${reason} — still failing after ${TRANSIENT_BACKOFF_MS.length} transient retries`, detail, "transient-exhausted");
+      this.recover(state, `${reason} — still failing after ${TRANSIENT_BACKOFF_MS.length} transient retries`, detail, "transient-exhausted");
       return;
     }
     state.transientRetries += 1;
@@ -584,9 +652,126 @@ export class Engine {
     );
   }
 
+  private releaseRecoveryWaits(nowMs: number): void {
+    for (const state of this.statesByNumber()) {
+      if (state.phase !== "waiting" || state.wait?.reason !== "recovery") continue;
+      if (state.wait.resumeAt !== undefined && nowMs < state.wait.resumeAt) continue;
+      this.resumeWaiting(state);
+    }
+  }
+
+  private restoreCap(nowMs: number): void {
+    if (this.capLoweredUntil === undefined || nowMs < this.capLoweredUntil) return;
+    this.capLoweredUntil = undefined;
+    this.adapters.ui.note(undefined, `worker cap back to ${this.workerCap}`);
+  }
+
+  private budget(): number {
+    return this.runBudget ?? RUN_BUDGET_PER_ITEM * this.states.size;
+  }
+
+  private budgetLeft(): number {
+    return Math.max(0, this.budget() - this.budgetSpent);
+  }
+
+  private recover(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind | undefined): void {
+    if (!this.recoveryOn || kind === undefined) {
+      this.park(state, reason, detail, kind, undefined);
+      return;
+    }
+    const history = { attempts: state.recoveryAttempts[kind] ?? 0, doctorConsulted: state.doctorConsulted.includes(kind) };
+    const decision = decide(this.policies[kind], history, this.budgetLeft());
+    if (decision.kind === "retry") {
+      this.scheduleRetry(state, reason, kind, decision);
+      return;
+    }
+    if (decision.kind === "doctor") {
+      this.consultDoctor(state, reason, detail, kind);
+      return;
+    }
+    this.record(state, kind, "park", history.attempts, reason);
+    this.park(state, reason, detail, kind, decision.gate);
+  }
+
+  private consultDoctor(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind): void {
+    this.park(state, reason, detail, kind, "budget-exhausted");
+  }
+
+  private scheduleRetry(state: ItemState, reason: string, kind: FailureKind, decision: Extract<RecoveryDecision, { kind: "retry" }>): void {
+    const itemNumber = state.item.number;
+    const retries = this.policies[kind].retries;
+    state.recoveryAttempts = { ...state.recoveryAttempts, [kind]: decision.attempt };
+    this.budgetSpent += 1;
+    this.applyAdjust(state, decision.adjust);
+    state.parkReason = undefined;
+    state.gate = undefined;
+    state.failureKind = kind;
+    state.wait = { reason: "recovery", resumeAt: this.clock() + decision.afterMs };
+    this.moveTo(state, "waiting");
+    this.record(state, kind, "retry", decision.attempt, reason, decision.afterMs, decision.adjust);
+    const after = decision.afterMs === 0 ? "now" : `in ${Math.round(decision.afterMs / 60_000)}m`;
+    this.adapters.ui.note(itemNumber, `${reason} (${kind}) — auto-retry ${decision.attempt}/${retries} ${after}`);
+    this.commentQuietly(
+      state,
+      recoveryComment({ kind, attempt: decision.attempt, retries, reason, afterMs: decision.afterMs, adjust: decision.adjust }),
+      `auto-retry ${decision.attempt}`,
+    );
+  }
+
+  private applyAdjust(state: ItemState, adjust: RecoveryAdjust): void {
+    if (adjust === "lower-cap") {
+      this.lowerCap();
+      return;
+    }
+    if (adjust !== "commit-leftovers") return;
+    try {
+      const paths = this.adapters.git.commitLeftovers(state.item.repo, state.branch);
+      if (paths.length > 0) this.adapters.ui.note(state.item.number, `committed ${paths.length} leftover file(s) on ${state.branch} before the retry`);
+    } catch (cause) {
+      this.adapters.ui.warn(state.item.number, `could not commit the leftovers on ${state.branch}: ${messageOf(cause)}`);
+    }
+  }
+
+  private lowerCap(): void {
+    const lowered = this.capLoweredUntil !== undefined && this.clock() < this.capLoweredUntil;
+    this.capLoweredUntil = this.clock() + LOWER_CAP_MS;
+    if (lowered || this.workerCap <= 1) return;
+    this.adapters.ui.note(undefined, `worker cap lowered to ${this.workerCap - 1} for ${LOWER_CAP_MS / 60_000}m to ease the load`);
+  }
+
+  private record(
+    state: ItemState,
+    kind: FailureKind,
+    action: LedgerEntry["action"],
+    attempt: number,
+    reason: string,
+    afterMs?: number,
+    adjust?: RecoveryAdjust,
+  ): void {
+    this.ledger.push({
+      itemNumber: state.item.number,
+      kind,
+      action,
+      attempt,
+      at: new Date(this.clock()).toISOString(),
+      reason,
+      ...(afterMs === undefined ? {} : { afterMs }),
+      ...(adjust === undefined ? {} : { adjust }),
+    });
+  }
+
+  private commentQuietly(state: ItemState, body: string, what: string): void {
+    try {
+      this.adapters.gh.comment(state.item.number, body);
+    } catch (cause) {
+      this.adapters.ui.warn(state.item.number, `${what} went ahead but its hub comment failed: ${messageOf(cause)}`);
+    }
+  }
+
   private resumeWaiting(state: ItemState): void {
     if (state.phase !== "waiting") return;
     state.wait = undefined;
+    state.failureKind = undefined;
     state.resolveAttempted = false;
     state.conflictFiles = [];
     this.moveTo(state, "awaiting");
@@ -642,6 +827,7 @@ export class Engine {
       if (!found) continue;
       state.branchCreated = found.branchExists;
       this.restoreRework(state, found);
+      this.restoreRecovery(state, found);
       const placement = resumePlacement(found, state.item.admission, this.stages);
       if (placement.kind === "recompute") continue;
       if (placement.kind === "done") {
@@ -651,8 +837,8 @@ export class Engine {
       }
       state.nextStageIndex = placement.stageIndex;
       if (placement.kind === "parked") {
-        if (placement.parkReason) this.park(state, placement.parkReason, undefined, undefined);
-        else this.setPhase(state, "parked");
+        if (placement.parkReason) this.park(state, placement.parkReason, undefined, undefined, "decision");
+        else this.restoreParked(state, found.park);
         continue;
       }
       this.setPhase(state, "awaiting");
@@ -664,6 +850,21 @@ export class Engine {
     }
     for (const state of this.statesByNumber()) this.reconcileLabel(state);
     this.fillSlots();
+  }
+
+  private restoreParked(state: ItemState, record: ParkRecord | undefined): void {
+    state.parkReason = record?.reason;
+    state.failureKind = record?.kind;
+    state.gate = record?.gate;
+    this.setPhase(state, "parked");
+  }
+
+  private restoreRecovery(state: ItemState, evidence: ResumeEvidence): void {
+    const attempts = evidence.recoveryAttempts ?? {};
+    state.recoveryAttempts = { ...attempts };
+    state.doctorConsulted = [...(evidence.doctorConsulted ?? [])];
+    const spent = Object.values(attempts).reduce((sum, count) => sum + (count ?? 0), 0);
+    this.budgetSpent += spent + state.doctorConsulted.length;
   }
 
   private restoreRework(state: ItemState, evidence: ResumeEvidence): void {
@@ -743,6 +944,9 @@ export class Engine {
     state.item = { ...state.item, admission: "queued" };
     state.parkReason = undefined;
     state.failureKind = undefined;
+    state.gate = undefined;
+    state.recoveryAttempts = {};
+    state.doctorConsulted = [];
     state.wait = undefined;
     state.resolveAttempted = false;
     state.conflictFiles = [];
@@ -829,7 +1033,7 @@ export class Engine {
 
   private fillSlots(): void {
     if (this.runHold.reason) return;
-    while (this.runningCount < this.workerCap) {
+    while (this.runningCount < this.effectiveCap()) {
       const next = this.pickNext();
       if (!next) return;
       if (!this.claimSlot()) return;
@@ -1019,20 +1223,21 @@ export class Engine {
       this.holdTransient(state, reason, detail);
       return;
     }
-    this.park(state, reason, detail, kind);
+    this.recover(state, reason, detail, kind);
   }
 
-  private park(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind | undefined): void {
+  private park(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind | undefined, gate: HumanGate | undefined): void {
     const { gh, ui } = this.adapters;
     const itemNumber = state.item.number;
     state.parkReason = reason;
     state.failureKind = kind;
+    state.gate = gate;
     state.wait = undefined;
     this.moveTo(state, "parked");
     try {
       gh.addLabel(itemNumber, "sc:needs-human");
       gh.swapLabels(itemNumber, "ready-for-agent", "ready-for-human");
-      gh.comment(itemNumber, parkComment(reason, detail));
+      gh.comment(itemNumber, parkComment(reason, detail, { kind, gate }));
     } catch (cause) {
       ui.warn(
         itemNumber,
@@ -1049,7 +1254,7 @@ export class Engine {
     try {
       mergedUrl = gh.mergePullRequest(itemNumber).url;
     } catch (cause) {
-      this.park(state, `merge into ${this.integrationBranch} failed`, messageOf(cause), "merge-failed");
+      this.recover(state, `merge into ${this.integrationBranch} failed`, messageOf(cause), "merge-failed");
       return;
     }
     state.pullRequestUrl = mergedUrl;

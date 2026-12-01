@@ -1,4 +1,4 @@
-import type { WaitReason } from "../engine/adapters.js";
+import type { StageWaitReason as WaitReason } from "../engine/adapters.js";
 import { transientSignature } from "../engine/transient.js";
 import { CommandFailure } from "./commandRunner.js";
 

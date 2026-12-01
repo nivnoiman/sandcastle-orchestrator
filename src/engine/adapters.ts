@@ -15,7 +15,10 @@ export type StageName = string;
 export type StageOutcome = "success" | "failure" | "waiting";
 
 export type HoldReason = "rate-limit" | "auth";
-export type WaitReason = HoldReason | "transient";
+/** A wait a stage itself reports. */
+export type StageWaitReason = HoldReason | "transient";
+/** A waiting item's reason: a stage's, or the engine's own recovery and Doctor waits. */
+export type WaitReason = StageWaitReason | "recovery" | "doctor";
 
 /** The stage that sent an item back to develop: `verify`, `review` or a custom stage. */
 export type ReworkSource = StageName;
@@ -44,7 +47,7 @@ export interface StageCompletion {
   detail?: string;
   rework?: ReworkRequest;
   pullRequestUrl?: string;
-  waitReason?: WaitReason;
+  waitReason?: StageWaitReason;
   resumeAt?: number;
   resolved?: boolean;
   failureKind?: FailureKind;
@@ -162,6 +165,8 @@ export interface GitOps {
   syncWithIntegration(repo: TargetRepo, branch: string, integrationBranch: string): string[];
   rebaseOntoIntegration(repo: TargetRepo, branch: string, integrationBranch: string): void;
   runChecks(request: VerifyRequest): void;
+  /** Commits what a killed stage left uncommitted on the item branch; returns the paths it committed. */
+  commitLeftovers(repo: TargetRepo, branch: string): string[];
 }
 
 export interface Adapters {

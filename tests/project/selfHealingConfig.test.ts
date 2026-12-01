@@ -14,4 +14,17 @@ describe("self-healing config", () => {
     expect(() => parseSelfHealing({ stageWallClockSeconds: "3h" })).toThrow(/stageWallClockSeconds/);
     expect(() => parseSelfHealing({ stageWallClockSeconds: MAX_TIMER_SECONDS + 1 })).toThrow(/stageWallClockSeconds/);
   });
+
+  it("turns recovery on by default and takes the kill switch, run budget and per-kind overrides", () => {
+    expect(parseSelfHealing({}).recovery).toEqual({ enabled: true, runBudget: undefined, policies: {} });
+    expect(
+      parseSelfHealing({ recovery: { enabled: false, runBudget: 6, policies: { "idle-timeout": { retries: 1, backoffMs: [60000], then: "park" } } } }).recovery,
+    ).toEqual({ enabled: false, runBudget: 6, policies: { "idle-timeout": { retries: 1, backoffMs: [60000], then: "park" } } });
+  });
+
+  it("names the bad recovery key", () => {
+    expect(() => parseSelfHealing({ recovery: { enabled: "yes" } })).toThrow(/recovery.enabled/);
+    expect(() => parseSelfHealing({ recovery: { policies: { "made-up": {} } } })).toThrow(/made-up is not a failure kind/);
+    expect(() => parseSelfHealing({ recovery: { policies: { flake: { adjust: "reboot" } } } })).toThrow(/recovery.policies.flake.adjust/);
+  });
 });

@@ -209,6 +209,22 @@ describe("secrets reload", () => {
   });
 });
 
+describe("self-healing endpoints", () => {
+  it("reports a run's recovery ledger and budget", async () => {
+    const { get } = await bootRunning();
+    const recovery = await get("/api/runs/16/recovery");
+    expect(recovery.status).toBe(200);
+    expect(recovery.body).toMatchObject({ ok: true, result: { ledger: [], budgetLeft: expect.any(Number) } });
+  });
+
+  it("flips the kill switch for every run and refuses anything but a boolean", async () => {
+    const { post, state } = await bootRunning();
+    expect(await post("/api/recovery", { enabled: false })).toEqual({ status: 200, body: { ok: true, result: { enabled: false } } });
+    expect((await state()).feed.map((entry) => entry.message).join("\n")).toMatch(/self-healing turned off/);
+    expect((await post("/api/recovery", { enabled: "no" })).status).toBe(400);
+  });
+});
+
 describe("reset from the control plane", () => {
   it("returns the plan and changes nothing until apply is asked for", async () => {
     const { calls, ops } = recordingReset();

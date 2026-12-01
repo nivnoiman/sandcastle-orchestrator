@@ -39,6 +39,7 @@ export class RecordingAdapters implements Adapters {
   failSync: ((repo: TargetRepo, branch: string) => Error | undefined) | undefined;
   failCreateItemBranch: ((repo: TargetRepo, branch: string) => Error | undefined) | undefined;
   failSpawn: ((itemNumber: number, stage: StageName) => Error | undefined) | undefined;
+  leftovers: string[] = [];
   failComment: ((itemNumber: number) => Error | undefined) | undefined;
   failMerge: ((itemNumber: number) => Error | undefined) | undefined;
   failClose: ((itemNumber: number) => Error | undefined) | undefined;
@@ -147,6 +148,10 @@ export class RecordingAdapters implements Adapters {
     runChecks: (request) => {
       this.log.push(`git check [${request.repo}] ${request.branch}`);
       this.pending.push({ itemNumber: request.itemNumber, stage: "verify" });
+    },
+    commitLeftovers: (repo, branch) => {
+      this.log.push(`git commit-leftovers [${repo}] ${branch}`);
+      return this.leftovers;
     },
   };
 
