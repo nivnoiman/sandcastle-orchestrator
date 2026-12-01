@@ -1,10 +1,8 @@
 import { messageOf } from "../messageOf.js";
 import { CommandTimeoutError, type CommandRunner } from "./commandRunner.js";
 
-/** Share of one core a container must burn between two samples to count as working. */
-const BUSY_CPU_SHARE = 0.05;
-/** A sample further apart than this from the previous one only re-baselines. */
-const PROBE_WINDOW_MS = 60_000;
+const MIN_BUSY_SHARE_OF_ONE_CORE = 0.05;
+const MAX_SAMPLE_GAP_BEFORE_REBASELINE_MS = 60_000;
 const PROBE_TIMEOUT_SECONDS = 15;
 const CGROUP_CPU_STAT = "/sys/fs/cgroup/cpu.stat";
 
@@ -48,8 +46,8 @@ export function containerActivityProbe(runner: CommandRunner, container: string,
     previous = sample;
     if (!last) return false;
     const elapsedMs = sample.atMs - last.atMs;
-    if (elapsedMs <= 0 || elapsedMs > PROBE_WINDOW_MS) return false;
-    return (sample.usageUsec - last.usageUsec) / 1000 / elapsedMs >= BUSY_CPU_SHARE;
+    if (elapsedMs <= 0 || elapsedMs > MAX_SAMPLE_GAP_BEFORE_REBASELINE_MS) return false;
+    return (sample.usageUsec - last.usageUsec) / 1000 / elapsedMs >= MIN_BUSY_SHARE_OF_ONE_CORE;
   };
 
   const statsBusy = (): boolean => {
@@ -60,7 +58,7 @@ export function containerActivityProbe(runner: CommandRunner, container: string,
         timeoutSeconds: PROBE_TIMEOUT_SECONDS,
       });
       const percent = parseDockerCpuPercent(stdout);
-      return percent !== undefined && percent / 100 >= BUSY_CPU_SHARE;
+      return percent !== undefined && percent / 100 >= MIN_BUSY_SHARE_OF_ONE_CORE;
     } catch (cause) {
       options.onError?.(`activity probe of ${container} failed: ${messageOf(cause)}`);
       return false;

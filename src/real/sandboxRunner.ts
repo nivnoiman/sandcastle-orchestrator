@@ -859,7 +859,7 @@ export class DockerSandboxRunner implements SandboxRunner {
                 teeChecks(chunk);
               },
             }),
-            this.liveness(container, this.deps.config.idleTimeoutSeconds),
+            this.cpuAwareLivenessWithWallClock(container, this.deps.config.idleTimeoutSeconds),
           );
         } catch (cause) {
           throw new CheckFailure(command, tail.text(), cause);
@@ -1046,15 +1046,14 @@ export class DockerSandboxRunner implements SandboxRunner {
           input: prompt,
           onOutput: this.tee(attempt, `\n--- agent (${described}) ---\n`),
         }),
-        this.liveness(container, idleSeconds),
+        this.cpuAwareLivenessWithWallClock(container, idleSeconds),
       );
     } catch (cause) {
       throw agentWaitFrom(cause, agent.provider.classify) ?? transientWaitFrom(cause) ?? cause;
     }
   }
 
-  /** Silent but CPU-busy counts as alive; the stage wall clock is the hard stop. */
-  private liveness(container: string, idleTimeoutSeconds: number): IdleOptions {
+  private cpuAwareLivenessWithWallClock(container: string, idleTimeoutSeconds: number): IdleOptions {
     return {
       idleTimeoutSeconds,
       wallClockSeconds: Math.max(this.deps.config.stageWallClockSeconds, idleTimeoutSeconds),

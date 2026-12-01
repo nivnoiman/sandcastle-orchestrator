@@ -99,14 +99,14 @@ export function countCommitsAhead(
   return stdout.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
 }
 
-/** Never staged by a host-side leftover commit: the sanitized sandbox env sits untracked at the worktree root. */
-const LEFTOVER_EXCLUDED_PATHS: readonly string[] = [".env"];
+const UNTRACKED_SANDBOX_ENV_FILE = ".env";
+const NEVER_STAGED_LEFTOVER_PATHS: readonly string[] = [UNTRACKED_SANDBOX_ENV_FILE];
 
 function leftoverPaths(porcelain: string): string[] {
   return porcelain
     .split(/\r?\n/)
     .map((line) => line.slice(3).split(" -> ").at(-1)?.trim() ?? "")
-    .filter((path) => path.length > 0 && !LEFTOVER_EXCLUDED_PATHS.includes(path));
+    .filter((path) => path.length > 0 && !NEVER_STAGED_LEFTOVER_PATHS.includes(path));
 }
 
 export interface GitIdentity {
@@ -119,7 +119,7 @@ export function commitLeftovers(runner: CommandRunner, worktree: string, subject
   const status = runner.run({ command: "git", args: ["status", "--porcelain", "--untracked-files=all"], cwd: worktree });
   const paths = leftoverPaths(status.stdout);
   if (paths.length === 0) return [];
-  const excludes = LEFTOVER_EXCLUDED_PATHS.map((path) => `:(exclude)${path}`);
+  const excludes = NEVER_STAGED_LEFTOVER_PATHS.map((path) => `:(exclude)${path}`);
   runner.run({ command: "git", args: ["add", "--all", "--", ".", ...excludes], cwd: worktree });
   const env = {
     GIT_AUTHOR_NAME: author.name,
@@ -261,7 +261,7 @@ export class RealGitOps implements GitBranchOps {
 
   private installSandboxEnv(repo: TargetRepo, target: string): void {
     const source = resolveSandboxEnvFile(this.deps.fs, this.deps.layout, repo);
-    this.deps.fs.copyFile(source, join(target, ".env"));
+    this.deps.fs.copyFile(source, join(target, UNTRACKED_SANDBOX_ENV_FILE));
   }
 
   private removeWorktree(cwd: string, target: string): void {
