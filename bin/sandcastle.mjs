@@ -43,6 +43,7 @@ const OPS_COMMANDS = new Set([
   "resolve-conflict",
   "logs",
   "finish",
+  "wait",
 ]);
 
 const USAGE = `usage: sandcastle <command> [args] [--config=<project root | .sandcastle/config.json>]
@@ -68,6 +69,7 @@ operating a run (JSON out; also: sandcastle ops <command>)
   enqueue | dequeue | queue-mode | queue-resume | queue-clear | queue
   cap <N> | pause | resume | stop <parent> | status | recheck-auth | resume-parked | resolve-conflict <item>
   logs <item> [stage] | finish
+  wait [--until=attention|complete] [--ignore=#,#]  exit 10 on a human gate, 0 when every run settled, 2 on timeout
 
 The project is --config, else SANDCASTLE_CONFIG, else the nearest .sandcastle/config.json at or above the cwd
 (init ignores --config: it always targets the cwd). Inside a project, run any command without arguments for its own usage.`;

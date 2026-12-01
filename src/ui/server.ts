@@ -13,6 +13,7 @@ import { mountStagesRoutes, type StagesRouteDeps } from "./stagesRoutes.js";
 import { mountChangesRoutes } from "./changesRoutes.js";
 import { mountSummaryRoutes } from "./summaryRoutes.js";
 import type { ChangesSource } from "./changes/source.js";
+import { isWaitUntil, timeoutEvent, WAIT_TIMEOUT_MAX_MS, WAIT_UNTILS, waitEvent, type WaitEvent, type WaitQuery } from "./waitEvent.js";
 
 export const PAGE_FILE = join(import.meta.dirname, "page.html");
 
@@ -76,6 +77,26 @@ function routeParent(request: Request): number {
     throw new BadRequest(`parent must be a positive integer, got ${JSON.stringify(value)}`);
   }
   return requiredInteger(value, "parent");
+}
+
+/** Long polls send a space this often so the client's body timeout never fires; JSON ignores leading whitespace. */
+export const WAIT_HEARTBEAT_MS = 30_000;
+
+function queryText(request: Request, name: string): string | undefined {
+  const value = request.query[name];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw new BadRequest(`${name} must be given once`);
+  return value;
+}
+
+function waitRequest(request: Request): { query: WaitQuery; timeoutMs: number } {
+  const until = queryText(request, "until") ?? "attention";
+  if (!isWaitUntil(until)) throw new BadRequest(`until must be one of ${WAIT_UNTILS.join(", ")}, got ${JSON.stringify(until)}`);
+  const timeoutMs = optionalInteger(queryText(request, "timeoutMs"), "timeoutMs") ?? WAIT_TIMEOUT_MAX_MS;
+  if (timeoutMs > WAIT_TIMEOUT_MAX_MS) throw new BadRequest(`timeoutMs must be at most ${WAIT_TIMEOUT_MAX_MS}, got ${timeoutMs}`);
+  const ignoreText = queryText(request, "ignore") ?? "";
+  const ignore = new Set(ignoreText.split(",").filter((part) => part.trim() !== "").map((part) => requiredInteger(part.trim(), "ignore")));
+  return { query: { until, parent: optionalInteger(queryText(request, "parent"), "parent"), ignore }, timeoutMs };
 }
 
 function send(response: Response, run: () => unknown): void {
@@ -181,6 +202,46 @@ export function createUiApp(controller: UiController, instance?: InstanceInfo, p
     request.on("close", () => {
       unsubscribe();
       response.end();
+    });
+  });
+
+  app.get("/api/wait", (request, response) => {
+    let wait: { query: WaitQuery; timeoutMs: number };
+    try {
+      wait = waitRequest(request);
+    } catch (cause) {
+      fail(response, cause);
+      return;
+    }
+    const { query, timeoutMs } = wait;
+    const now = waitEvent(controller.state(), query);
+    if (now) {
+      response.json(now);
+      return;
+    }
+    response.status(200).type("application/json");
+    response.flushHeaders();
+    let settled = false;
+    const stop = (): void => {
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(heartbeat);
+      unsubscribe();
+    };
+    const finish = (event: WaitEvent): void => {
+      if (settled) return;
+      stop();
+      response.end(JSON.stringify(event));
+    };
+    const unsubscribe = controller.subscribe((event) => {
+      if (event.kind !== "state") return;
+      const woke = waitEvent(event.state, query);
+      if (woke) finish(woke);
+    });
+    const timer = setTimeout(() => finish(timeoutEvent(controller.state(), query.parent)), timeoutMs);
+    const heartbeat = setInterval(() => response.write(" "), WAIT_HEARTBEAT_MS);
+    response.on("close", () => {
+      if (!settled) stop();
     });
   });
 
