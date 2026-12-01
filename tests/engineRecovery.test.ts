@@ -164,13 +164,13 @@ describe("engine recovery", () => {
     off.engine.setRecoveryEnabled(false);
     off.engine.start();
     off.fail(17, "idle-timeout");
-    expect(off.item()).toMatchObject({ phase: "parked", gate: undefined });
+    expect(off.item()).toMatchObject({ phase: "parked", gate: "decision" });
     expect(off.adapters.notes.join("\n")).toMatch(/self-healing off/);
 
     const unknown = recoveringRun();
     unknown.engine.start();
     unknown.engine.handleStageCompletion({ itemNumber: 17, stage: "develop", outcome: "failure", detail: "npm ci exploded" });
-    expect(unknown.item()).toMatchObject({ phase: "parked", failureKind: undefined, gate: undefined });
+    expect(unknown.item()).toMatchObject({ phase: "parked", failureKind: undefined, gate: "decision" });
   });
 
   it("continues counting from the hub sentinels after a crash", () => {

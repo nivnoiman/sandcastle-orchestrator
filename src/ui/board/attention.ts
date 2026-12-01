@@ -1,6 +1,7 @@
 import { hubIssueUrl, isLocalProject, mergeCommand, runPullRequests, webUrl, type BoardProject } from "./model.js";
 import { formatQuiet } from "./format.js";
 import type { UiAuthProbe, UiRun } from "../state.js";
+import type { HumanGate } from "../../engine/humanGate.js";
 
 /** What a human needs to decide on a parked item: why, where, and the links to look at. */
 export interface ParkDetail {
@@ -11,6 +12,8 @@ export interface ParkDetail {
   issueUrl: string;
   pullRequestUrl: string | undefined;
   branch: string | undefined;
+  /** Why a human is needed; an ungated park (an operator cancel) is listed but never pushed. */
+  gate: HumanGate | undefined;
 }
 
 /** Needs Attention kinds, in the fixed order they are listed. */
@@ -140,6 +143,7 @@ function runEntries(project: BoardProject, run: UiRun): AttentionEntry[] {
             issueUrl: item.issueUrl,
             pullRequestUrl: webUrl(item.pullRequestUrl),
             branch: item.branch,
+            gate: item.gate,
           },
           actions: [
             { id: "log", label: "Transcript", itemNumber: item.number, runNumber: number },

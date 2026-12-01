@@ -350,7 +350,7 @@ describe("park detail", () => {
     expect(parkedComment(adapters, 73)).toBe(
       "sandcastle parked this item: develop stage failed. " +
         "Dependents stay blocked; flip ready-for-human back to ready-for-agent to re-queue.\n\n" +
-        '<!-- sandcastle:park kind="none" gate="none" reason="develop stage failed" -->',
+        '<!-- sandcastle:park kind="none" gate="decision" reason="develop stage failed" -->',
     );
   });
 

@@ -705,7 +705,7 @@ export class Engine {
 
   private recover(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind | undefined): void {
     if (!this.recoveryOn || kind === undefined) {
-      this.park(state, reason, detail, kind, undefined);
+      this.park(state, reason, detail, kind, "decision");
       return;
     }
     const history = { attempts: state.recoveryAttempts[kind] ?? 0, doctorConsulted: state.doctorConsulted.includes(kind) };

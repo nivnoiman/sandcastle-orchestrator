@@ -80,7 +80,7 @@ function waitingNote(item: UiItem, nowMs: number): string {
 
 function cardNote(item: UiItem, nowMs: number): string {
   if (item.phase === "waiting") return waitingNote(item, nowMs);
-  if (item.parkReason) return esc(item.parkReason);
+  if (item.parkReason) return item.gate ? `<b>${esc(item.gate)}</b> — ${esc(item.parkReason)}` : esc(item.parkReason);
   return "";
 }
 
