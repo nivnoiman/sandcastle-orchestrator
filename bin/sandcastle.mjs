@@ -19,6 +19,8 @@ const SCRIPTS = {
   dashboard: "src/cli/dashboard.ts",
   start: "src/cli/run.ts",
   reset: "src/cli/reset.ts",
+  service: "src/cli/service.ts",
+  "resume-all": "src/cli/resumeAll.ts",
   smoke: "scripts/smoke.ts",
   "sync-claude": "scripts/syncClaude.ts",
 };
@@ -58,6 +60,8 @@ project
   skills update-vendor [--ref=<ref>]   re-fetch the vendored mattpocock/skills, rewrite SOURCE
   smoke [repo]                         non-billed container + git plumbing check
   sync-claude <source ~/.claude>       copy skills, memories and credentials into the agent home
+  service install|uninstall            Windows logon task that runs resume-all
+  resume-all                           start Docker Desktop if down, relaunch runs that were in flight (resumeOnBoot)
 
 operating a run (JSON out; also: sandcastle ops <command>)
   launch <parent>... [--cap=N] [--parallel=N | --sequential] [--global-cap=N]

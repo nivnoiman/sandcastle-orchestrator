@@ -18,6 +18,8 @@ export interface SelfHealingConfig {
   flakeSignatures: Record<string, string[]>;
   /** Fallback wait before a held spike's `## Default if unanswered` applies; undefined never applies one without `default_after`. */
   spikeDefaultAfterHours: number | undefined;
+  /** `sandcastle resume-all` (the logon task) relaunches this project's in-flight runs. */
+  resumeOnBoot: boolean;
 }
 
 type Json = Record<string, unknown>;
@@ -109,6 +111,12 @@ function parseFlakeSignatures(raw: unknown): Record<string, string[]> {
   return signatures;
 }
 
+function flag(raw: unknown, key: string, fallback: boolean): boolean {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== "boolean") throw new Error(`${key} must be true or false, got ${JSON.stringify(raw)}`);
+  return raw;
+}
+
 function positiveHours(raw: unknown, key: string): number | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
@@ -124,5 +132,6 @@ export function parseSelfHealing(raw: Json): SelfHealingConfig {
     recovery: parseRecovery(raw["recovery"]),
     flakeSignatures: parseFlakeSignatures(raw["flakeSignatures"]),
     spikeDefaultAfterHours: positiveHours(raw["spikeDefaultAfterHours"], "spikeDefaultAfterHours"),
+    resumeOnBoot: flag(raw["resumeOnBoot"], "resumeOnBoot", true),
   };
 }
