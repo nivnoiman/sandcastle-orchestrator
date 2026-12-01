@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { UiSink } from "../engine/adapters.js";
 import { Engine } from "../engine/engine.js";
+import { HOUR_MS } from "../engine/spike.js";
 import { createRunReader, ensureLocalRemote, localIssueStore } from "../tracker/index.js";
 import type { RunModel } from "../model/runModel.js";
 import { activeProject, integrationBase, type ProjectConfig } from "../project/projectConfig.js";
@@ -337,5 +338,5 @@ export async function startParentRun(host: ControlPlaneHost, options: ParentRunO
 }
 
 function hoursToMs(hours: number | undefined): number | undefined {
-  return hours === undefined ? undefined : hours * 3_600_000;
+  return hours === undefined ? undefined : hours * HOUR_MS;
 }

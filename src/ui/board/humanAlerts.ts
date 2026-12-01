@@ -51,9 +51,10 @@ export function parseHeld(raw: string | undefined): HeldMap {
 
 /** One line for a toast or desktop notification. */
 export function alertText(entry: AttentionEntry): { title: string; body: string } {
-  if (!entry.park) return { title: `${entry.projectName}: ${entry.title}`, body: entry.detail };
+  const title = `${entry.projectName}: ${entry.title}`;
+  if (!entry.park) return { title, body: entry.detail };
   const gate = entry.park.gate ? `[${entry.park.gate}] ` : "";
-  return { title: `${entry.projectName}: ${entry.title}`, body: `${gate}${entry.park.reason}` };
+  return { title, body: `${gate}${entry.park.reason}` };
 }
 
 export function pageTitle(count: number, projectName: string | undefined): string {

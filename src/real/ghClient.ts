@@ -85,6 +85,12 @@ function parseLabelNames(raw: string): string[] {
     .filter((name): name is string => typeof name === "string");
 }
 
+function parseIssueBody(raw: string): string {
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== "object" || parsed === null || !("body" in parsed)) return "";
+  return typeof parsed.body === "string" ? parsed.body : "";
+}
+
 const CUSTOM_STAGE_LABEL_COLOR = "5319E7";
 const UPSERT_LABEL_FLAG = "--force";
 
@@ -173,9 +179,7 @@ export class RealGhClient implements GhClient, TrackerItemReader, PullRequestSea
 
   stripCriteria(itemNumber: number, criteria: readonly string[]): number {
     const { stdout } = this.gh(["issue", "view", String(itemNumber), "--repo", this.deps.hubRepo, "--json", "body"]);
-    const parsed: unknown = JSON.parse(stdout.trim() || "{}");
-    const body = typeof parsed === "object" && parsed !== null && typeof (parsed as { body?: unknown }).body === "string" ? (parsed as { body: string }).body : "";
-    const stripped = stripCriterionLines(body, criteria);
+    const stripped = stripCriterionLines(parseIssueBody(stdout.trim() || "{}"), criteria);
     if (stripped.removed === 0) return 0;
     this.deps.runner.run({
       command: "gh",

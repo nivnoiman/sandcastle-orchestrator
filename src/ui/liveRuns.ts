@@ -16,10 +16,14 @@ export function liveRunsPath(sandcastleDir: string): string {
   return join(sandcastleDir, ".live-runs.json");
 }
 
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
 function isLiveRun(value: unknown): value is LiveRun {
   if (typeof value !== "object" || value === null) return false;
   const { parent, cap } = value as Record<string, unknown>;
-  return Number.isInteger(parent) && (parent as number) > 0 && Number.isInteger(cap) && (cap as number) > 0;
+  return isPositiveInteger(parent) && isPositiveInteger(cap);
 }
 
 /** An unreadable record reads as no live runs: resuming is best effort, the hub keeps the real state. */

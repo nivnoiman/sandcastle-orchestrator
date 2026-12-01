@@ -13,6 +13,7 @@ const ITEM_FILE = /^(\d{2,})-.+\.md$/;
 const COMMENT_START = /^<!-- sandcastle-comment (\S+) -->$/;
 const COMMENT_END = "<!-- /sandcastle-comment -->";
 const COMMENT_HEADING = "## Sandcastle comment";
+const COMMENT_HEADING_LINE = new RegExp(`^${COMMENT_HEADING}`, "m");
 
 export interface LocalIssue {
   number: number;
@@ -225,13 +226,13 @@ export class LocalIssueStore {
   stripText(number: number, criteria: readonly string[]): number {
     const path = this.find(number).path;
     const current = readFileSync(path, "utf8");
-    const { frontmatter, body } = splitDocument(current);
+    const { body } = splitDocument(current);
     const head = current.slice(0, current.length - body.length);
-    const commentAt = body.search(/^## Sandcastle comment/m);
-    const text = commentAt === -1 ? body : body.slice(0, commentAt);
-    const stripped = stripCriterionLines(text, criteria);
+    const commentAt = body.search(COMMENT_HEADING_LINE);
+    const textEnd = commentAt === -1 ? body.length : commentAt;
+    const stripped = stripCriterionLines(body.slice(0, textEnd), criteria);
     if (stripped.removed === 0) return 0;
-    writeFileAtomic(path, `${frontmatter ? head : ""}${stripped.text}${commentAt === -1 ? "" : body.slice(commentAt)}`);
+    writeFileAtomic(path, `${head}${stripped.text}${body.slice(textEnd)}`);
     return stripped.removed;
   }
 }

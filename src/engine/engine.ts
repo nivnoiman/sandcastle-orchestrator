@@ -801,7 +801,7 @@ export class Engine {
   private applyVerdict(state: ItemState, doctorCase: DoctorCase, verdict: DoctorVerdict): void {
     switch (verdict.action) {
       case "retry":
-        this.resumeAfterDoctor(state);
+        this.resumeWaiting(state);
         return;
       case "retry-with-brief":
         state.failureKind = undefined;
@@ -809,7 +809,7 @@ export class Engine {
         return;
       case "apply-default":
         this.commentQuietly(state, `sandcastle applied the default the item states for its open question: ${verdict.decision}`, "the applied default");
-        this.resumeAfterDoctor(state);
+        this.resumeWaiting(state);
         return;
       case "split":
         this.splitHumanStep(state, doctorCase, verdict);
@@ -821,13 +821,6 @@ export class Engine {
         this.park(state, `${doctorCase.reason} — the Doctor asks: ${verdict.question}`, doctorCase.detail, doctorCase.kind, verdict.gate);
         return;
     }
-  }
-
-  private resumeAfterDoctor(state: ItemState): void {
-    state.failureKind = undefined;
-    state.resolveAttempted = false;
-    state.conflictFiles = [];
-    this.moveTo(state, "awaiting");
   }
 
   private splitHumanStep(state: ItemState, doctorCase: DoctorCase, verdict: Extract<DoctorVerdict, { action: "split" }>): void {

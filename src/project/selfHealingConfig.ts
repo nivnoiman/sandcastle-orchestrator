@@ -111,18 +111,20 @@ function parseFlakeSignatures(raw: unknown): Record<string, string[]> {
   return signatures;
 }
 
-function flag(raw: unknown, key: string, fallback: boolean): boolean {
-  if (raw === undefined) return fallback;
-  if (typeof raw !== "boolean") throw new Error(`${key} must be true or false, got ${JSON.stringify(raw)}`);
-  return raw;
+function flag(raw: Json, key: keyof SelfHealingConfig, fallback: boolean): boolean {
+  const value = raw[key];
+  if (value === undefined) return fallback;
+  if (typeof value !== "boolean") throw new Error(`${key} must be true or false, got ${JSON.stringify(value)}`);
+  return value;
 }
 
-function positiveHours(raw: unknown, key: string): number | undefined {
-  if (raw === undefined) return undefined;
-  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
-    throw new Error(`${key} must be a positive number of hours, got ${JSON.stringify(raw)}`);
+function positiveHours(raw: Json, key: keyof SelfHealingConfig): number | undefined {
+  const value = raw[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`${key} must be a positive number of hours, got ${JSON.stringify(value)}`);
   }
-  return raw;
+  return value;
 }
 
 export function parseSelfHealing(raw: Json): SelfHealingConfig {
@@ -131,7 +133,7 @@ export function parseSelfHealing(raw: Json): SelfHealingConfig {
     stageWallClockSeconds: positiveSeconds(raw, "stageWallClockSeconds", STAGE_WALL_CLOCK_DEFAULT),
     recovery: parseRecovery(raw["recovery"]),
     flakeSignatures: parseFlakeSignatures(raw["flakeSignatures"]),
-    spikeDefaultAfterHours: positiveHours(raw["spikeDefaultAfterHours"], "spikeDefaultAfterHours"),
-    resumeOnBoot: flag(raw["resumeOnBoot"], "resumeOnBoot", true),
+    spikeDefaultAfterHours: positiveHours(raw, "spikeDefaultAfterHours"),
+    resumeOnBoot: flag(raw, "resumeOnBoot", true),
   };
 }

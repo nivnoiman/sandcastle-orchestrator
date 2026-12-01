@@ -68,7 +68,7 @@ function startDocker(): void {
 }
 
 const report = await resumeAll({
-  projects: registry.list().map((entry) => ({ dir: entry.dir, name: entry.name })),
+  projects: registry.list(),
   stateOf,
   dockerUp,
   startDocker,
