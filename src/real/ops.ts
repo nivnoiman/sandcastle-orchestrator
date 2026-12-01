@@ -182,7 +182,23 @@ export function statusReport(state: UiState, options: StatusOptions = {}): Recor
   };
 }
 
+const ITEM_NUMBER = /^#?([1-9]\d*)$/;
+
+function onlyItemNumber(only: string | undefined): number | undefined {
+  const match = ITEM_NUMBER.exec(only?.trim() ?? "");
+  return match ? Number(match[1]) : undefined;
+}
+
+function parkedItemNumber(state: UiState, itemNumber: number, parent: number | undefined): number[] {
+  const found = findItem(state, itemNumber, parent);
+  if (found.phase !== "parked") throw new Error(`#${itemNumber} is ${found.phase}, not parked — only a parked item can be retried`);
+  return [itemNumber];
+}
+
+/** `--only=#N` (or `N`) picks that parked item; any other text filters parked items by their park reason. */
 export function parkedToRetry(state: UiState, only: string | undefined, parent?: number): number[] {
+  const itemNumber = onlyItemNumber(only);
+  if (itemNumber !== undefined) return parkedItemNumber(state, itemNumber, parent);
   const wanted = only === undefined || only === "all" ? "" : only;
   return inPhase(selectRun(state, parent), "parked")
     .filter((item) => (item.parkReason ?? "").includes(wanted))

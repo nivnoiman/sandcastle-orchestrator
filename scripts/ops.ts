@@ -34,7 +34,7 @@ const USAGE = [
   "  status --summary                   queue, global slots and one line per run (also what status prints when it cannot pick one run)",
   "  queue                              queue settings, the queued parents and the runs on the control plane",
   "  recheck-auth [--parent=N]          after the Operator re-logged in: probe the agent credentials now and lift the auth Hold if they work",
-  "  resume-parked [--parent=N] [--only=<text>]  retry every parked item whose reason contains <text> (default: all)",
+  "  resume-parked [--parent=N] [--only=#N|<text>]  retry parked item #N, or every parked item whose reason contains <text> (default: all)",
   "  resolve-conflict <item> [--parent=N]        retry one parked item — the gate re-runs and may resolve it with an agent",
   "  logs <item> [stage] [--bytes=N]    tail the newest recorded attempt for that item",
   "  finish [--parent=N]                assert the run is complete and print its integration → base pull requests",

@@ -347,3 +347,33 @@ describe("launchPlan", () => {
     expect(plan).toEqual({ start: 120, queue: [121], alreadyRunning: [], alreadyQueued: [] });
   });
 });
+
+describe("resume-parked --only", () => {
+  const run = state({
+    runs: [
+      parentRun(100, {
+        items: [
+          item({ number: 101, phase: "parked", parkReason: "review stage failed" }),
+          item({ number: 102, phase: "parked", parkReason: "verify gate red — see #101" }),
+          item({ number: 103, phase: "waiting", waitReason: "auth" }),
+        ],
+      }),
+    ],
+  });
+
+  it("matches an item number written as #N or N, not park-reason text", () => {
+    expect(parkedToRetry(run, "#101")).toEqual([101]);
+    expect(parkedToRetry(run, "102")).toEqual([102]);
+  });
+
+  it("refuses an item number that is not parked instead of silently retrying nothing", () => {
+    expect(() => parkedToRetry(run, "#103")).toThrow("#103 is waiting, not parked");
+    expect(() => parkedToRetry(run, "#999")).toThrow("#999 is not in any run on this control plane");
+    expect(() => parkedToRetry(run, "#999", 100)).toThrow("#999 is not in #100's run");
+  });
+
+  it("still filters by park-reason text when --only is not a number", () => {
+    expect(parkedToRetry(run, "verify gate")).toEqual([102]);
+    expect(parkedToRetry(run, "all")).toEqual([101, 102]);
+  });
+});
