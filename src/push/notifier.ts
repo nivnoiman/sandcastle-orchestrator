@@ -53,8 +53,7 @@ function payloadOf(entry: AttentionEntry): PushPayload {
   };
 }
 
-/** Self-healing handles most failures; only a park that names a human gate is worth a phone buzz. */
-function isUngatedPark(entry: AttentionEntry): boolean {
+function isUngatedParkNotWorthPushing(entry: AttentionEntry): boolean {
   return entry.kind === "parked" && entry.park?.gate === undefined;
 }
 
@@ -95,7 +94,7 @@ export class AttentionPusher {
     const previous = this.seen;
     this.seen = new Set(entries.map((entry) => entry.key));
     if (previous === undefined) return Promise.resolve();
-    return this.deliver(entries.filter((entry) => !previous.has(entry.key) && !this.isHeld(entry) && !isUngatedPark(entry)));
+    return this.deliver(entries.filter((entry) => !previous.has(entry.key) && !this.isHeld(entry) && !isUngatedParkNotWorthPushing(entry)));
   }
 
   private isHeld(entry: AttentionEntry): boolean {
