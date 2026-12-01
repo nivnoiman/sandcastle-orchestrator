@@ -819,14 +819,16 @@ export class DockerSandboxRunner implements SandboxRunner {
     if (!this.isReworkableRed(cause, attempt)) throw cause;
     const worktree = this.requireWorktree(request.repo, request.branch);
     const subjects = commitSubjectsAhead(this.deps.runner, worktree, request.integrationBranch);
-    const flake = this.flakeResult(request, what, cause);
-    if (flake) return { ...flake, rework: rework(cause, subjects) };
+    const flake = this.knownFlakeFailure(request, what, cause);
+    if (flake) {
+      const reworkWhenSelfHealingOff = rework(cause, subjects);
+      return { ...flake, rework: reworkWhenSelfHealingOff };
+    }
     this.deps.warn(request.itemNumber, `${what} red — sending it back to develop: ${cause.message.slice(0, 300)}`);
     return { outcome: "failure", detail: this.describe(cause), rework: rework(cause, subjects) };
   }
 
-  /** A red check on a known flake; it carries the rework too, so the engine reworks it when self-healing is off. */
-  private flakeResult(request: { itemNumber: number; repo: TargetRepo }, what: string, cause: CheckFailure): StageResult | undefined {
+  private knownFlakeFailure(request: { itemNumber: number; repo: TargetRepo }, what: string, cause: CheckFailure): StageResult | undefined {
     const signature = flakeSignature(`${cause.message}\n${cause.outputTail}`, this.deps.config.flakeSignatures[request.repo] ?? []);
     if (!signature) return undefined;
     this.deps.warn(request.itemNumber, `${what} red on a known flake (${signature.slice(0, 120)}) — retried rather than reworked while self-healing is on`);
@@ -956,7 +958,7 @@ export class DockerSandboxRunner implements SandboxRunner {
 
   private stageCheckFailureResult(request: SpawnRequest, attempt: string, cause: unknown, commands: readonly string[]): StageResult {
     if (request.stage === "develop") {
-      const flake = this.isReworkableRed(cause, attempt) ? this.flakeResult(request, "develop stage checks", cause) : undefined;
+      const flake = this.isReworkableRed(cause, attempt) ? this.knownFlakeFailure(request, "develop stage checks", cause) : undefined;
       if (flake) return flake;
       throw cause;
     }
