@@ -12,9 +12,26 @@ import {
   type StageName,
   type WaitReason,
 } from "./adapters.js";
+import { rebaseFailureKind, type FailureKind } from "./failureKind.js";
+import type { HumanGate } from "./humanGate.js";
+import {
+  decide,
+  LOWER_CAP_MS,
+  MINUTE,
+  minutesText,
+  RECOVERY_OFF,
+  recoveryComment,
+  resolvePolicies,
+  RUN_BUDGET_PER_ITEM,
+  type LedgerEntry,
+  type RecoveryAdjust,
+  type RecoveryDecision,
+  type RecoveryPolicy,
+  type RecoverySettings,
+} from "./recovery.js";
 import { RunHold, type HoldState } from "./hold.js";
 import { OperatorError } from "./operatorError.js";
-import { parkComment } from "./parkComment.js";
+import { parkComment, type ParkRecord } from "./parkComment.js";
 import { resumePlacement, type ResumeEvidence } from "./resume.js";
 import { REWORK_LIMIT_DEFAULT, reworkComment, reworkLimitDetail } from "./rework.js";
 import { activeStageChain, commandFor, runningStageLabel, stageNames, type StageSpec } from "./stageChain.js";
@@ -51,6 +68,10 @@ interface ItemState {
   label: StageLabel | undefined;
   warned: string | undefined;
   parkReason: string | undefined;
+  failureKind: FailureKind | undefined;
+  gate: HumanGate | undefined;
+  recoveryAttempts: Partial<Record<FailureKind, number>>;
+  doctorConsulted: FailureKind[];
   wait: WaitState | undefined;
   pullRequestUrl: string | undefined;
   transientRetries: number;
@@ -68,6 +89,16 @@ export interface EngineOptions {
   stages?: readonly StageSpec[];
   /** Epoch ms clock stamping the Phase Clock; defaults to `Date.now`. */
   now?: () => number;
+  /** Self-healing policies (ADR 0005); left out, or `enabled: false`, every failure parks as before. */
+  recovery?: RecoverySettings;
+}
+
+export interface RecoveryView {
+  enabled: boolean;
+  budget: number;
+  budgetLeft: number;
+  capLoweredUntil: string | undefined;
+  ledger: LedgerEntry[];
 }
 
 export interface ItemView {
@@ -83,6 +114,8 @@ export interface ItemView {
   dependsOn: number[];
   blockers: number[];
   parkReason: string | undefined;
+  failureKind: FailureKind | undefined;
+  gate: HumanGate | undefined;
   waitReason: WaitReason | undefined;
   resumeAt: string | undefined;
   pullRequestUrl: string | undefined;
@@ -183,6 +216,8 @@ function labelTargetFor(state: ItemState, stages: readonly StageSpec[]): LabelTa
 export const RATE_LIMIT_FALLBACK_MS = 5 * 60_000;
 
 export function waitMessage(wait: WaitState): string {
+  if (wait.reason === "recovery") return "waiting — sandcastle retries the failed stage on its own (self-healing)";
+  if (wait.reason === "doctor") return "waiting — the Doctor is diagnosing the failure";
   if (wait.reason === "transient") {
     return "waiting — a transient infrastructure failure (network, GitHub or the Claude API); sandcastle retries the stage on its own with backoff";
   }
@@ -206,6 +241,12 @@ export class Engine {
   private readonly runHold: RunHold;
   private readonly stages: readonly StageSpec[];
   private readonly clock: () => number;
+  private recoveryOn: boolean;
+  private readonly policies: Record<FailureKind, RecoveryPolicy>;
+  private readonly runBudget: number | undefined;
+  private budgetSpent = 0;
+  private readonly ledger: LedgerEntry[] = [];
+  private capLoweredUntil: number | undefined;
 
   constructor(
     model: RunModel,
@@ -220,6 +261,10 @@ export class Engine {
     this.runHold = options.hold ?? new RunHold();
     this.stages = options.stages ?? activeStageChain();
     this.clock = options.now ?? Date.now;
+    const recovery = options.recovery ?? RECOVERY_OFF;
+    this.recoveryOn = recovery.enabled;
+    this.policies = resolvePolicies(recovery.policies);
+    this.runBudget = recovery.runBudget;
     for (const item of model.items) this.states.set(item.number, this.freshState(item));
     for (const state of this.states.values()) this.setPhase(state, this.initialPhase(state.item));
   }
@@ -297,10 +342,15 @@ export class Engine {
     this.freeSlot();
     if (completion.outcome === "waiting") {
       this.hold(state, completion);
-    } else if (completion.outcome === "failure" && completion.rework) {
+    } else if (completion.outcome === "failure" && completion.rework && !this.retriesFlake(completion)) {
       this.sendBackToDevelop(state, completion.rework);
     } else if (completion.outcome === "failure") {
-      this.park(state, this.failureReason(state, completion.stage), this.failureDetail(state, completion.detail));
+      this.recover(
+        state,
+        this.failureReason(state, completion.stage),
+        this.failureDetail(state, completion.detail),
+        completion.failureKind ?? this.survivedConflictKind(state, completion.stage),
+      );
     } else if (completion.stage === "verify") {
       this.mergeItem(state);
     } else {
@@ -317,7 +367,7 @@ export class Engine {
     }
     this.adapters.sandbox.kill(itemNumber);
     this.freeSlot();
-    this.park(state, CANCEL_REASON, undefined);
+    this.park(state, CANCEL_REASON, undefined, "cancelled", undefined);
     this.fillSlots();
   }
 
@@ -359,6 +409,8 @@ export class Engine {
       this.adapters.ui.note(undefined, "usage window reopened — resuming the stages that were waiting on it");
     }
     this.releaseTransientWaits(nowMs);
+    this.releaseRecoveryWaits(nowMs);
+    this.restoreCap(nowMs);
     if (this.runHold.reason === undefined) {
       for (const state of this.statesByNumber()) {
         if (state.phase !== "waiting" || state.wait?.reason !== "rate-limit") continue;
@@ -418,6 +470,32 @@ export class Engine {
     return this.workerCap;
   }
 
+  /** The worker cap in force: one lower for a while after a recovery that asked for less load. */
+  effectiveCap(): number {
+    if (!this.capLowered()) return this.workerCap;
+    return Math.max(1, this.workerCap - 1);
+  }
+
+  private capLowered(): boolean {
+    return this.capLoweredUntil !== undefined && this.clock() < this.capLoweredUntil;
+  }
+
+  setRecoveryEnabled(enabled: boolean): void {
+    if (this.recoveryOn === enabled) return;
+    this.recoveryOn = enabled;
+    this.adapters.ui.note(undefined, enabled ? "self-healing on — failures retry by policy before they park" : "self-healing off — every failure parks for a human");
+  }
+
+  recoveryView(): RecoveryView {
+    return {
+      enabled: this.recoveryOn,
+      budget: this.budget(),
+      budgetLeft: this.budgetLeft(),
+      capLoweredUntil: this.capLoweredUntil === undefined ? undefined : new Date(this.capLoweredUntil).toISOString(),
+      ledger: [...this.ledger],
+    };
+  }
+
   running(): number {
     return this.runningCount;
   }
@@ -444,6 +522,8 @@ export class Engine {
       dependsOn: [...state.item.dependsOn],
       blockers: this.blockersOf(state.item),
       parkReason: state.parkReason,
+      failureKind: state.failureKind,
+      gate: state.gate,
       waitReason: state.wait?.reason,
       resumeAt: state.wait?.resumeAt === undefined ? undefined : new Date(state.wait.resumeAt).toISOString(),
       pullRequestUrl: state.pullRequestUrl,
@@ -479,6 +559,10 @@ export class Engine {
       label: item.admission === "done" ? "sc:done" : undefined,
       warned: undefined,
       parkReason: undefined,
+      failureKind: undefined,
+      gate: undefined,
+      recoveryAttempts: {},
+      doctorConsulted: [],
       wait: undefined,
       pullRequestUrl: undefined,
       transientRetries: 0,
@@ -491,10 +575,11 @@ export class Engine {
   private sendBackToDevelop(state: ItemState, request: ReworkRequest): void {
     const brief: ReworkBrief = { round: state.reworkRound + 1, source: request.source, story: request.story };
     if (state.reworkRound >= state.reworkLimit) {
-      this.park(
+      this.recover(
         state,
         `rework limit reached — ${request.source} still fails after ${state.reworkRound} rework round(s)`,
         reworkLimitDetail([...state.reworkBriefs, brief], state.reworkLimit),
+        "rework-limit",
       );
       return;
     }
@@ -536,12 +621,13 @@ export class Engine {
 
   private holdTransient(state: ItemState, reason: string, detail: string | undefined): void {
     if (state.transientRetries >= TRANSIENT_BACKOFF_MS.length) {
-      this.park(state, `${reason} — still failing after ${TRANSIENT_BACKOFF_MS.length} transient retries`, detail);
+      this.recover(state, `${reason} — still failing after ${TRANSIENT_BACKOFF_MS.length} transient retries`, detail, "transient-exhausted");
       return;
     }
     state.transientRetries += 1;
     state.wait = { reason: "transient", resumeAt: undefined };
     state.parkReason = undefined;
+    state.failureKind = undefined;
     this.moveTo(state, "waiting");
     this.adapters.ui.note(
       state.item.number,
@@ -558,6 +644,7 @@ export class Engine {
     const wait: WaitState = { reason, resumeAt: completion.resumeAt };
     state.wait = wait;
     state.parkReason = undefined;
+    state.failureKind = undefined;
     this.moveTo(state, "waiting");
     this.adapters.ui.note(state.item.number, waitMessage(wait));
     if (!this.runHold.raise(reason, completion.resumeAt)) return;
@@ -571,9 +658,126 @@ export class Engine {
     );
   }
 
+  private releaseRecoveryWaits(nowMs: number): void {
+    for (const state of this.statesByNumber()) {
+      if (state.phase !== "waiting" || state.wait?.reason !== "recovery") continue;
+      if (state.wait.resumeAt !== undefined && nowMs < state.wait.resumeAt) continue;
+      this.resumeWaiting(state);
+    }
+  }
+
+  private restoreCap(nowMs: number): void {
+    if (this.capLoweredUntil === undefined || nowMs < this.capLoweredUntil) return;
+    this.capLoweredUntil = undefined;
+    this.adapters.ui.note(undefined, `worker cap back to ${this.workerCap}`);
+  }
+
+  private budget(): number {
+    return this.runBudget ?? RUN_BUDGET_PER_ITEM * this.states.size;
+  }
+
+  private budgetLeft(): number {
+    return Math.max(0, this.budget() - this.budgetSpent);
+  }
+
+  private recover(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind | undefined): void {
+    if (!this.recoveryOn || kind === undefined) {
+      this.park(state, reason, detail, kind, undefined);
+      return;
+    }
+    const history = { attempts: state.recoveryAttempts[kind] ?? 0, doctorConsulted: state.doctorConsulted.includes(kind) };
+    const decision = decide(this.policies[kind], history, this.budgetLeft());
+    if (decision.kind === "retry") {
+      this.scheduleRetry(state, reason, kind, decision);
+      return;
+    }
+    if (decision.kind === "doctor") {
+      this.consultDoctor(state, reason, detail, kind, history.attempts);
+      return;
+    }
+    this.record(state, kind, "park", history.attempts, reason);
+    this.park(state, reason, detail, kind, decision.gate);
+  }
+
+  private consultDoctor(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind, attempts: number): void {
+    this.record(state, kind, "park", attempts, reason);
+    this.park(state, reason, detail, kind, "budget-exhausted");
+  }
+
+  private scheduleRetry(state: ItemState, reason: string, kind: FailureKind, decision: Extract<RecoveryDecision, { kind: "retry" }>): void {
+    const retries = this.policies[kind].retries;
+    state.recoveryAttempts = { ...state.recoveryAttempts, [kind]: decision.attempt };
+    this.budgetSpent += 1;
+    this.applyAdjust(state, decision.adjust);
+    state.parkReason = undefined;
+    state.gate = undefined;
+    state.failureKind = kind;
+    state.wait = { reason: "recovery", resumeAt: this.clock() + decision.afterMs };
+    this.moveTo(state, "waiting");
+    this.record(state, kind, "retry", decision.attempt, reason, decision.afterMs, decision.adjust);
+    this.adapters.ui.note(state.item.number, `${reason} (${kind}) — auto-retry ${decision.attempt}/${retries} ${minutesText(decision.afterMs)}`);
+    this.commentQuietly(
+      state,
+      recoveryComment({ kind, attempt: decision.attempt, retries, reason, afterMs: decision.afterMs, adjust: decision.adjust }),
+      `auto-retry ${decision.attempt}`,
+    );
+  }
+
+  private applyAdjust(state: ItemState, adjust: RecoveryAdjust): void {
+    if (adjust === "lower-cap") {
+      this.lowerCap();
+      return;
+    }
+    if (adjust !== "commit-leftovers") return;
+    try {
+      const paths = this.adapters.git.commitLeftovers(state.item.repo, state.branch);
+      if (paths.length > 0) this.adapters.ui.note(state.item.number, `committed ${paths.length} leftover file(s) on ${state.branch} before the retry`);
+    } catch (cause) {
+      this.adapters.ui.warn(state.item.number, `could not commit the leftovers on ${state.branch}: ${messageOf(cause)}`);
+    }
+  }
+
+  private lowerCap(): void {
+    if (this.workerCap <= 1) return;
+    const lowered = this.capLowered();
+    this.capLoweredUntil = this.clock() + LOWER_CAP_MS;
+    if (lowered) return;
+    this.adapters.ui.note(undefined, `worker cap lowered to ${this.workerCap - 1} for ${LOWER_CAP_MS / MINUTE}m to ease the load`);
+  }
+
+  private record(
+    state: ItemState,
+    kind: FailureKind,
+    action: LedgerEntry["action"],
+    attempt: number,
+    reason: string,
+    afterMs?: number,
+    adjust?: RecoveryAdjust,
+  ): void {
+    this.ledger.push({
+      itemNumber: state.item.number,
+      kind,
+      action,
+      attempt,
+      at: new Date(this.clock()).toISOString(),
+      reason,
+      ...(afterMs === undefined ? {} : { afterMs }),
+      ...(adjust === undefined ? {} : { adjust }),
+    });
+  }
+
+  private commentQuietly(state: ItemState, body: string, what: string): void {
+    try {
+      this.adapters.gh.comment(state.item.number, body);
+    } catch (cause) {
+      this.adapters.ui.warn(state.item.number, `${what} went ahead but its hub comment failed: ${messageOf(cause)}`);
+    }
+  }
+
   private resumeWaiting(state: ItemState): void {
     if (state.phase !== "waiting") return;
     state.wait = undefined;
+    state.failureKind = undefined;
     state.resolveAttempted = false;
     state.conflictFiles = [];
     this.moveTo(state, "awaiting");
@@ -629,6 +833,7 @@ export class Engine {
       if (!found) continue;
       state.branchCreated = found.branchExists;
       this.restoreRework(state, found);
+      this.restoreRecovery(state, found);
       const placement = resumePlacement(found, state.item.admission, this.stages);
       if (placement.kind === "recompute") continue;
       if (placement.kind === "done") {
@@ -638,8 +843,8 @@ export class Engine {
       }
       state.nextStageIndex = placement.stageIndex;
       if (placement.kind === "parked") {
-        if (placement.parkReason) this.park(state, placement.parkReason, undefined);
-        else this.setPhase(state, "parked");
+        if (placement.parkReason) this.park(state, placement.parkReason, undefined, undefined, "decision");
+        else this.restoreParked(state, found.park);
         continue;
       }
       this.setPhase(state, "awaiting");
@@ -651,6 +856,21 @@ export class Engine {
     }
     for (const state of this.statesByNumber()) this.reconcileLabel(state);
     this.fillSlots();
+  }
+
+  private restoreParked(state: ItemState, record: ParkRecord | undefined): void {
+    state.parkReason = record?.reason;
+    state.failureKind = record?.kind;
+    state.gate = record?.gate;
+    this.setPhase(state, "parked");
+  }
+
+  private restoreRecovery(state: ItemState, evidence: ResumeEvidence): void {
+    const attempts = evidence.recoveryAttempts ?? {};
+    state.recoveryAttempts = { ...attempts };
+    state.doctorConsulted = [...(evidence.doctorConsulted ?? [])];
+    const spent = Object.values(attempts).reduce((sum, count) => sum + (count ?? 0), 0);
+    this.budgetSpent += spent + state.doctorConsulted.length;
   }
 
   private restoreRework(state: ItemState, evidence: ResumeEvidence): void {
@@ -729,6 +949,10 @@ export class Engine {
   private readmitParked(state: ItemState): void {
     state.item = { ...state.item, admission: "queued" };
     state.parkReason = undefined;
+    state.failureKind = undefined;
+    state.gate = undefined;
+    state.recoveryAttempts = {};
+    state.doctorConsulted = [];
     state.wait = undefined;
     state.resolveAttempted = false;
     state.conflictFiles = [];
@@ -815,7 +1039,7 @@ export class Engine {
 
   private fillSlots(): void {
     if (this.runHold.reason) return;
-    while (this.runningCount < this.workerCap) {
+    while (this.runningCount < this.effectiveCap()) {
       const next = this.pickNext();
       if (!next) return;
       if (!this.claimSlot()) return;
@@ -874,7 +1098,7 @@ export class Engine {
         ...withRework(this.reworkContext(state)),
       });
     } catch (cause) {
-      this.abandonStart(state, `${stage} stage could not start — the sandbox refused to spawn`, messageOf(cause));
+      this.abandonStart(state, `${stage} stage could not start — the sandbox refused to spawn`, messageOf(cause), "spawn-refused");
     }
   }
 
@@ -888,10 +1112,12 @@ export class Engine {
       try {
         rebaseConflicts = git.syncWithIntegration(state.item.repo, state.branch, this.integrationBranch);
       } catch (cause) {
+        const detail = messageOf(cause);
         this.abandonStart(
           state,
           `${stage} stage could not start — rebasing ${state.branch} onto ${this.integrationBranch} failed`,
-          messageOf(cause),
+          detail,
+          rebaseFailureKind(detail),
         );
         return;
       }
@@ -914,7 +1140,7 @@ export class Engine {
         ...withRework(this.reworkContext(state)),
       });
     } catch (cause) {
-      this.abandonStart(state, `${stage} stage could not start — the sandbox refused to spawn`, messageOf(cause));
+      this.abandonStart(state, `${stage} stage could not start — the sandbox refused to spawn`, messageOf(cause), "spawn-refused");
     }
   }
 
@@ -923,7 +1149,7 @@ export class Engine {
     try {
       this.adapters.git.createItemBranch(state.item.repo, state.branch, this.integrationBranch);
     } catch (cause) {
-      this.abandonStart(state, `${what} could not start — creating ${state.branch} failed`, messageOf(cause));
+      this.abandonStart(state, `${what} could not start — creating ${state.branch} failed`, messageOf(cause), "branch-create-failed");
       return false;
     }
     state.branchCreated = true;
@@ -938,7 +1164,7 @@ export class Engine {
       git.rebaseOntoIntegration(state.item.repo, state.branch, this.integrationBranch);
     } catch (cause) {
       if (isRebaseConflict(cause) && !state.resolveAttempted && this.startResolve(state, cause.files)) return;
-      this.abandonStart(state, rebaseFailureReason(cause, this.integrationBranch), rebaseFailureDetail(cause));
+      this.abandonStart(state, rebaseFailureReason(cause, this.integrationBranch), rebaseFailureDetail(cause), this.verifyRebaseKind(state, cause));
       return;
     }
     state.conflictFiles = [];
@@ -950,13 +1176,26 @@ export class Engine {
         integrationBranch: this.integrationBranch,
       });
     } catch (cause) {
-      this.abandonStart(state, "verify gate could not start", messageOf(cause));
+      this.abandonStart(state, "verify gate could not start", messageOf(cause), "spawn-refused");
     }
   }
 
   private failureReason(state: ItemState, stage: StageName): string {
     if (stage !== "verify" || state.conflictFiles.length === 0) return stageFailureReason(stage);
     return `verify gate red — the merge conflict with ${this.integrationBranch} survived the resolve pass`;
+  }
+
+  private retriesFlake(completion: StageCompletion): boolean {
+    return this.recoveryOn && completion.failureKind === "flake";
+  }
+
+  private survivedConflictKind(state: ItemState, stage: StageName): FailureKind | undefined {
+    return stage === "verify" && state.conflictFiles.length > 0 ? "rebase-conflict-survived" : undefined;
+  }
+
+  private verifyRebaseKind(state: ItemState, cause: unknown): FailureKind {
+    if (isRebaseConflict(cause)) return state.resolveAttempted ? "rebase-conflict-survived" : "rebase-failed";
+    return rebaseFailureKind(messageOf(cause));
   }
 
   private failureDetail(state: ItemState, detail: string | undefined): string | undefined {
@@ -988,25 +1227,27 @@ export class Engine {
     }
   }
 
-  private abandonStart(state: ItemState, reason: string, detail: string | undefined): void {
+  private abandonStart(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind): void {
     this.freeSlot();
     if (transientSignature(detail)) {
       this.holdTransient(state, reason, detail);
       return;
     }
-    this.park(state, reason, detail);
+    this.recover(state, reason, detail, kind);
   }
 
-  private park(state: ItemState, reason: string, detail: string | undefined): void {
+  private park(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind | undefined, gate: HumanGate | undefined): void {
     const { gh, ui } = this.adapters;
     const itemNumber = state.item.number;
     state.parkReason = reason;
+    state.failureKind = kind;
+    state.gate = gate;
     state.wait = undefined;
     this.moveTo(state, "parked");
     try {
       gh.addLabel(itemNumber, "sc:needs-human");
       gh.swapLabels(itemNumber, "ready-for-agent", "ready-for-human");
-      gh.comment(itemNumber, parkComment(reason, detail));
+      gh.comment(itemNumber, parkComment(reason, detail, { kind, gate }));
     } catch (cause) {
       ui.warn(
         itemNumber,
@@ -1023,7 +1264,7 @@ export class Engine {
     try {
       mergedUrl = gh.mergePullRequest(itemNumber).url;
     } catch (cause) {
-      this.park(state, `merge into ${this.integrationBranch} failed`, messageOf(cause));
+      this.recover(state, `merge into ${this.integrationBranch} failed`, messageOf(cause), "merge-failed");
       return;
     }
     state.pullRequestUrl = mergedUrl;

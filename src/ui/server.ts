@@ -297,6 +297,19 @@ export function createUiApp(controller: UiController, instance?: InstanceInfo, p
     );
   });
 
+  app.get("/api/runs/:parent/recovery", (request, response) => {
+    send(response, () => controller.recovery(routeParent(request)));
+  });
+
+  app.post("/api/recovery", (request, response) => {
+    send(response, () => {
+      const enabled = bodyField(request, "enabled");
+      if (typeof enabled !== "boolean") throw new BadRequest(`enabled must be true or false, got ${JSON.stringify(enabled)}`);
+      controller.setRecoveryEnabled(enabled);
+      return { enabled };
+    });
+  });
+
   app.post("/api/secrets/reload", (_request, response) => {
     send(response, () => controller.reloadSecrets());
   });

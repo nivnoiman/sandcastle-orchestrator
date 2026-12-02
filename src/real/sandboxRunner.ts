@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { assertGitControlUnchanged, releaseGitControl, snapshotGitControl, type GitControlSnapshot } from "./gitGuard.js";
+import { assertGitControlUnchanged, GitControlTampered, releaseGitControl, snapshotGitControl, type GitControlSnapshot } from "./gitGuard.js";
+import { failureKindOf, flakeSignature, KindedFailure, type FailureKind } from "../engine/failureKind.js";
 import type {
   CommandStageRequest,
   SandboxRunner,
@@ -50,7 +51,7 @@ import {
 import { bootstrapScript, checkCommand, foregroundOnlyBashEnv, salvageIdleTimeout, stageCheckCommands, type OrchestratorConfig } from "./env.js";
 import { buildStageCheckFixPrompt, installPrePushHookCommand, STAGE_HOOKS_GIT_ENV, stageChecksNote } from "./stageGate.js";
 import type { FileSystemPort } from "./fileSystem.js";
-import { commitLeftovers, commitSubjectsAhead, countCommitsAhead, isRebasedOnto, resolveGitDir, type GitIdentity } from "./gitOps.js";
+import { AGENT_IDENTITY, commitLeftovers, commitSubjectsAhead, countCommitsAhead, isRebasedOnto, resolveGitDir } from "./gitOps.js";
 import type { PullRequestOps } from "./ghClient.js";
 import { CONTAINER_HOME, repoRoot, toDockerPath, worktreePath, type SandcastleLayout } from "./paths.js";
 import {
@@ -99,7 +100,6 @@ export const CONTAINER_LOCAL_ENTRIES = ["node_modules", ".jest-cache"] as const;
 export type WorkspaceMode = "bind" | "copy";
 
 const GIT_DIR_MARKER = "/.git/";
-const AGENT_IDENTITY: GitIdentity = { name: "sandcastle agent", email: "noreply@anthropic.com" };
 
 export interface SandboxRunnerDeps {
   runner: CommandRunner;
@@ -126,7 +126,17 @@ interface StageResult {
   resolved?: boolean;
   detail?: string;
   rework?: ReworkRequest;
+  failureKind?: FailureKind;
   endedWithoutCommitsOrEvidence?: boolean;
+}
+
+export function stageFailureKind(cause: unknown): FailureKind | undefined {
+  const known = failureKindOf(cause);
+  if (known) return known;
+  if (isAgentIdleTimeout(cause)) return "idle-timeout";
+  if (cause instanceof GitControlTampered) return "git-guard";
+  if (cause instanceof CheckFailure) return "stage-checks-red";
+  return undefined;
 }
 
 export const EMPTY_RETRY_NOTE =
@@ -396,9 +406,10 @@ export class DockerSandboxRunner implements SandboxRunner {
           return;
         }
         const detail = this.describe(cause);
+        const failureKind = stageFailureKind(cause);
         this.finishLog(attempt, "failure");
         this.deps.warn(itemNumber, `${stage} stage failed: ${detail}`);
-        this.report(attempt, { itemNumber, stage, outcome: "failure", detail });
+        this.report(attempt, { itemNumber, stage, outcome: "failure", detail, ...(failureKind ? { failureKind } : {}) });
       },
     );
   }
@@ -482,7 +493,8 @@ export class DockerSandboxRunner implements SandboxRunner {
       }
       this.pushLocalTrackerBranchFromHost(worktree, request.branch);
       const { endedWithoutCommitsOrEvidence, ...result } = this.settleOutcome(request, worktree, baseline);
-      if (!endedWithoutCommitsOrEvidence || retry >= maxRetries) return result;
+      if (!endedWithoutCommitsOrEvidence) return result;
+      if (retry >= maxRetries) return { ...result, failureKind: "empty-stage" };
       this.deps.warn(request.itemNumber, `${request.stage} stage ended with no commits - retry ${retry + 1}/${maxRetries}`);
     }
   }
@@ -530,7 +542,7 @@ export class DockerSandboxRunner implements SandboxRunner {
     } catch (salvageCause) {
       if (isAgentWait(salvageCause)) throw salvageCause;
       const reason = messageOf(salvageCause);
-      throw new Error(`${request.stage} idle-timed out; salvage pass also failed: ${reason.slice(0, 300)}`);
+      throw new KindedFailure("salvage-failed", `${request.stage} idle-timed out; salvage pass also failed: ${reason.slice(0, 300)}`);
     }
   }
 
@@ -614,7 +626,7 @@ export class DockerSandboxRunner implements SandboxRunner {
     }
     const unfixable = unfixableReason(pullRequest.body, stage, round);
     if (unfixable) {
-      throw new Error(`${stage} declared the work unfixable in place on ${pullRequest.url}: ${unfixable}`);
+      throw new KindedFailure("unfixable", `${stage} declared the work unfixable in place on ${pullRequest.url}: ${unfixable}`);
     }
     const story = stage === "simplify" ? undefined : needsReworkStory(pullRequest.body, round, stage);
     if (story) {
@@ -807,8 +819,20 @@ export class DockerSandboxRunner implements SandboxRunner {
     if (!this.isReworkableRed(cause, attempt)) throw cause;
     const worktree = this.requireWorktree(request.repo, request.branch);
     const subjects = commitSubjectsAhead(this.deps.runner, worktree, request.integrationBranch);
+    const flake = this.knownFlakeFailure(request, what, cause);
+    if (flake) {
+      const reworkWhenSelfHealingOff = rework(cause, subjects);
+      return { ...flake, rework: reworkWhenSelfHealingOff };
+    }
     this.deps.warn(request.itemNumber, `${what} red — sending it back to develop: ${cause.message.slice(0, 300)}`);
     return { outcome: "failure", detail: this.describe(cause), rework: rework(cause, subjects) };
+  }
+
+  private knownFlakeFailure(request: { itemNumber: number; repo: TargetRepo }, what: string, cause: CheckFailure): StageResult | undefined {
+    const signature = flakeSignature(`${cause.message}\n${cause.outputTail}`, this.deps.config.flakeSignatures[request.repo] ?? []);
+    if (!signature) return undefined;
+    this.deps.warn(request.itemNumber, `${what} red on a known flake (${signature.slice(0, 120)}) — retried rather than reworked while self-healing is on`);
+    return { outcome: "failure", detail: this.describe(cause), failureKind: "flake" };
   }
 
   private isReworkableRed(cause: unknown, attempt: string): cause is CheckFailure {
@@ -933,7 +957,11 @@ export class DockerSandboxRunner implements SandboxRunner {
   }
 
   private stageCheckFailureResult(request: SpawnRequest, attempt: string, cause: unknown, commands: readonly string[]): StageResult {
-    if (request.stage === "develop") throw cause;
+    if (request.stage === "develop") {
+      const flake = this.isReworkableRed(cause, attempt) ? this.knownFlakeFailure(request, "develop stage checks", cause) : undefined;
+      if (flake) return flake;
+      throw cause;
+    }
     return this.reworkOnRed(request, attempt, cause, `${request.stage} stage checks`, (failure, subjects) => ({
       source: request.stage,
       story: commandReworkStory({ ...request, command: commands.join(" && ") }, failure, subjects),

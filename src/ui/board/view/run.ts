@@ -68,6 +68,11 @@ export function holdText(hold: UiHold, nowMs: number): string {
 
 function waitingNote(item: UiItem, nowMs: number): string {
   if (item.waitReason === "auth") return "Waiting — agent credentials rejected; re-probed every poll.";
+  if (item.waitReason === "doctor") return "Doctor diagnosing the failure.";
+  if (item.waitReason === "recovery") {
+    const kind = item.failureKind ? ` after ${esc(item.failureKind)}` : "";
+    return item.resumeAt ? `Auto-retry${kind} — ${untilSpan(item.resumeAt, nowMs)}.` : `Auto-retry${kind}.`;
+  }
   const kind = item.waitReason === "transient" ? "Transient API failure" : "Usage limit reached";
   if (!item.resumeAt) return item.waitReason === "transient" ? `${kind} — retrying on its own.` : `${kind}.`;
   return `${kind} — resumes ${untilSpan(item.resumeAt, nowMs)}.`;

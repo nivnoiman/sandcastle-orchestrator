@@ -2,6 +2,7 @@ import type { UiSink } from "../engine/adapters.js";
 import type { ProviderName } from "../project/agentsConfig.js";
 import { OperatorError } from "../engine/operatorError.js";
 import { activeStageChain } from "../engine/stageChain.js";
+import type { RecoveryView } from "../engine/engine.js";
 import { isParentReference, parseParentInputs, type ParentInput } from "../gh/parentInput.js";
 import type { ParentSummary, RunSnapshot } from "../tracker/types.js";
 import { loadRunModel, type RunModel } from "../model/runModel.js";
@@ -106,6 +107,7 @@ export function parentList(parents: readonly number[]): string {
 
 export class UiController {
   private readonly slots = new ParentRunSlots();
+  private recoveryOverride: boolean | undefined;
   private resetting = false;
   private queuePaused: boolean;
   private readonly queue: RunQueue;
@@ -343,6 +345,20 @@ export class UiController {
     return { ...hold, probe: { running: this.authRecheck !== undefined, providers: this.authProviders(), error: this.authRecheckError } };
   }
 
+  /** The self-healing kill switch: applies to every run on this control plane, and to runs started later. */
+  setRecoveryEnabled(enabled: boolean): void {
+    this.recoveryOverride = enabled;
+    for (const slot of this.slots.all()) {
+      if (!slot.settled()) slot.engine.setRecoveryEnabled(enabled);
+    }
+    this.note("note", undefined, enabled ? "self-healing turned on" : "self-healing turned off — failures park for a human");
+    this.publish();
+  }
+
+  recovery(parent: number): RecoveryView {
+    return this.slots.require(parent).engine.recoveryView();
+  }
+
   reloadSecrets(): SecretsReload {
     const reload = this.deps.reloadSecrets;
     if (!reload) throw new OperatorError("secrets reload needs a real control plane — a dry run holds no secrets");
@@ -437,6 +453,7 @@ export class UiController {
       },
     });
     const slot = new ParentRunSlot(result.model, session);
+    if (this.recoveryOverride !== undefined) slot.engine.setRecoveryEnabled(this.recoveryOverride);
     this.slots.replace(slot);
     session.finished?.then(
       () => this.settleSlot(slot, undefined),

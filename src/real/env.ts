@@ -63,6 +63,8 @@ export interface OrchestratorConfig {
   verifyServices: Record<TargetRepo, VerifyService>;
   toolTimeoutSeconds: number;
   stageWallClockSeconds: number;
+  /** Per repo: regex sources marking a red check a flake (config.json `flakeSignatures`). */
+  flakeSignatures: Record<string, string[]>;
 }
 
 const LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/;
@@ -268,6 +270,7 @@ export function loadOrchestratorConfig(
     verifyServices: verifyServices(values, project.verify),
     toolTimeoutSeconds: project.selfHealing.toolTimeoutSeconds,
     stageWallClockSeconds: project.selfHealing.stageWallClockSeconds,
+    flakeSignatures: project.selfHealing.flakeSignatures,
   };
 }
 

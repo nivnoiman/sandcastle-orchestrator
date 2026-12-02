@@ -14,4 +14,24 @@ describe("self-healing config", () => {
     expect(() => parseSelfHealing({ stageWallClockSeconds: "3h" })).toThrow(/stageWallClockSeconds/);
     expect(() => parseSelfHealing({ stageWallClockSeconds: MAX_TIMER_SECONDS + 1 })).toThrow(/stageWallClockSeconds/);
   });
+
+  it("turns recovery on by default and takes the kill switch, run budget and per-kind overrides", () => {
+    expect(parseSelfHealing({}).recovery).toEqual({ enabled: true, runBudget: undefined, policies: {} });
+    expect(
+      parseSelfHealing({ recovery: { enabled: false, runBudget: 6, policies: { "idle-timeout": { retries: 1, backoffMs: [60000], then: "park" } } } }).recovery,
+    ).toEqual({ enabled: false, runBudget: 6, policies: { "idle-timeout": { retries: 1, backoffMs: [60000], then: "park" } } });
+  });
+
+  it("takes flake signatures per repo and refuses a regex that does not compile", () => {
+    expect(parseSelfHealing({}).flakeSignatures).toEqual({});
+    expect(parseSelfHealing({ flakeSignatures: { api: ["Exceeded timeout of \\d+ ms"] } }).flakeSignatures).toEqual({ api: ["Exceeded timeout of \\d+ ms"] });
+    expect(() => parseSelfHealing({ flakeSignatures: { api: ["(unclosed"] } })).toThrow(/flakeSignatures.api has an invalid regex/);
+    expect(() => parseSelfHealing({ flakeSignatures: { api: "timeout" } })).toThrow(/array of regex strings/);
+  });
+
+  it("names the bad recovery key", () => {
+    expect(() => parseSelfHealing({ recovery: { enabled: "yes" } })).toThrow(/recovery.enabled/);
+    expect(() => parseSelfHealing({ recovery: { policies: { "made-up": {} } } })).toThrow(/made-up is not a failure kind/);
+    expect(() => parseSelfHealing({ recovery: { policies: { flake: { adjust: "reboot" } } } })).toThrow(/recovery.policies.flake.adjust/);
+  });
 });

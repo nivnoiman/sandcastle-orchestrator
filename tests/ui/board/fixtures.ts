@@ -20,6 +20,8 @@ export function uiItem(number: number, phase: UiItem["phase"], extra: Partial<Ui
     dependsOn: [],
     blockers: [],
     parkReason: undefined,
+    failureKind: undefined,
+    gate: undefined,
     waitReason: undefined,
     resumeAt: undefined,
     pullRequestUrl: undefined,
