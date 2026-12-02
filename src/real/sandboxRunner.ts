@@ -14,6 +14,10 @@ import type {
   VerifyRequest,
 } from "../engine/adapters.js";
 import { reworkRoundOf } from "../engine/rework.js";
+import type { DoctorRequest, DoctorVerdict } from "../engine/doctor.js";
+import { buildDoctorPrompt } from "./doctor/prompt.js";
+import { doctorAgent } from "./doctor/runDoctor.js";
+import { readDoctorVerdict } from "./doctor/verdict.js";
 import { boundedTail, fencedBlock } from "../markdown.js";
 import type { TargetRepo } from "../model/runModel.js";
 import { agentWaitFrom, commandFailureDetail, isAgentWait, transientWaitFrom } from "./agentFailure.js";
@@ -127,6 +131,7 @@ interface StageResult {
   detail?: string;
   rework?: ReworkRequest;
   failureKind?: FailureKind;
+  verdict?: DoctorVerdict;
   endedWithoutCommitsOrEvidence?: boolean;
 }
 
@@ -345,6 +350,33 @@ export class DockerSandboxRunner implements SandboxRunner {
   spawnResolve(request: ResolveRequest): void {
     this.deps.context.rememberBranch(request.itemNumber, request.branch);
     this.launch(request.itemNumber, "verify", (attempt) => this.runResolve(request, attempt), "resolve");
+  }
+
+  spawnDoctor(request: DoctorRequest): void {
+    this.deps.context.rememberBranch(request.itemNumber, request.branch);
+    this.launch(request.itemNumber, request.stage, (attempt) => this.runDoctor(request, attempt), "doctor");
+  }
+
+  private async runDoctor(request: DoctorRequest, attempt: string): Promise<StageResult> {
+    const worktree = this.requireWorktree(request.repo, request.branch);
+    const agent = doctorAgent(this.deps.config);
+    const prompt = buildDoctorPrompt({
+      request,
+      context: this.deps.context.resolveContext(request),
+      pullRequestBody: this.deps.gh.findPullRequest(request.repo, request.branch)?.body,
+      commitSubjects: commitSubjectsAhead(this.deps.runner, worktree, request.integrationBranch),
+    });
+    let answer = "";
+    await this.inContainer("doctor", attempt, request, worktree, agent, async (container) => {
+      answer = await this.runAgent(container, prompt, agent, this.deps.config.idleTimeoutSeconds, request.itemNumber, attempt);
+    }, "copy");
+    const reading = readDoctorVerdict(answer);
+    if ("error" in reading) {
+      this.deps.warn(request.itemNumber, reading.error);
+      return { outcome: "failure", detail: reading.error };
+    }
+    this.deps.log(`#${request.itemNumber} Doctor verdict: ${reading.verdict.action} (${reading.verdict.risk} risk)`);
+    return { outcome: "success", verdict: reading.verdict };
   }
 
   kill(itemNumber: number): void {
@@ -1064,11 +1096,11 @@ export class DockerSandboxRunner implements SandboxRunner {
     idleSeconds: number,
     itemNumber: number,
     attempt: string,
-  ): Promise<void> {
+  ): Promise<string> {
     const described = describeAgent(agent);
     this.deps.log(`#${itemNumber} agent starting (idle budget ${idleSeconds}s, model ${described})`);
     try {
-      await runWithIdleTimeout(
+      const { stdout } = await runWithIdleTimeout(
         this.deps.runner,
         execRequest(container, agent.provider.command(agent.model), {
           input: prompt,
@@ -1076,6 +1108,7 @@ export class DockerSandboxRunner implements SandboxRunner {
         }),
         this.cpuAwareLivenessWithWallClock(container, idleSeconds),
       );
+      return stdout;
     } catch (cause) {
       throw agentWaitFrom(cause, agent.provider.classify) ?? transientWaitFrom(cause) ?? cause;
     }

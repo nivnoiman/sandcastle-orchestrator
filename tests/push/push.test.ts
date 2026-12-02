@@ -28,7 +28,7 @@ function stateWith(...items: ReturnType<typeof uiItem>[]): UiState {
   return uiState([uiRun(10, items)]);
 }
 
-const parked = (number: number, reason = "develop failed") => uiItem(number, "parked", { stage: "develop", parkReason: reason });
+const parked = (number: number, reason = "develop failed") => uiItem(number, "parked", { stage: "develop", parkReason: reason, gate: "decision" });
 
 describe("vapid keys", () => {
   it("generates once, then reuses the same pair", () => {
@@ -113,6 +113,13 @@ describe("attention pusher", () => {
     await pusher.update(stateWith(uiItem(2, "running")));
     await pusher.update(stateWith(parked(2, "verify failed")));
     expect(sent).toHaveLength(1);
+  });
+
+  it("lists an ungated park on the board but never pushes it", async () => {
+    const { pusher, sent } = setup();
+    await pusher.update(stateWith(uiItem(2, "running")));
+    await pusher.update(stateWith(uiItem(2, "parked", { stage: "develop", parkReason: "cancelled by operator" })));
+    expect(sent).toEqual([]);
   });
 
   it("does not push rate-limit Holds", async () => {

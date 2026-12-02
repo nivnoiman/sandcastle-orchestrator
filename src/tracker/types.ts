@@ -46,6 +46,14 @@ export interface TrackerItemReader {
   stageLabels(itemNumber: number): StageLabel[];
 }
 
+/** A step the Doctor split off an item because only a human can do it. */
+export interface HumanStep {
+  parentNumber: number;
+  repo: TargetRepo;
+  title: string;
+  body: string;
+}
+
 /** Writes of engine state onto an item. */
 export interface TrackerWriter {
   setStageLabel(itemNumber: number, label: StageLabel): void;
@@ -54,6 +62,10 @@ export interface TrackerWriter {
   swapLabels(itemNumber: number, removeLabel: string, addLabel: string): void;
   comment(itemNumber: number, body: string): void;
   closeIssue(itemNumber: number, mergedPullRequestUrl: string): void;
+  /** Opens a sub-issue of the parent held for a human (ready-for-human); returns its number. */
+  createHumanStep(step: HumanStep): number;
+  /** Removes every line of the item's own text that contains one of `criteria`; returns how many lines went. */
+  stripCriteria(itemNumber: number, criteria: readonly string[]): number;
 }
 
 export interface PullRequestRef {

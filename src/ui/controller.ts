@@ -14,6 +14,7 @@ import { IDLE_TIMEOUT_DEFAULT, type SecretsReload } from "../real/env.js";
 import { ParentRunSlot, ParentRunSlots, type QuietFor, type Session, type SlotNote } from "./parentRunSlot.js";
 import { quietInfo } from "./quiet.js";
 import { RunQueue, type QueueMode } from "./runQueue.js";
+import type { LiveRunsStore } from "./liveRuns.js";
 import {
   idleFeatureVerify,
   idlePolish,
@@ -77,6 +78,8 @@ export interface ControllerDeps {
   reloadSecrets?: (() => SecretsReload) | undefined;
   /** Per-agent idle timeout in seconds; Quiet starts at half of it. */
   idleTimeoutSeconds?: number;
+  /** Real mode: the runs in flight, for `sandcastle resume-all` after a reboot. */
+  liveRuns?: LiveRunsStore | undefined;
 }
 
 export type UiEvent = { kind: "state"; state: UiState } | { kind: "feed"; line: UiFeedLine };
@@ -455,6 +458,7 @@ export class UiController {
     const slot = new ParentRunSlot(result.model, session);
     if (this.recoveryOverride !== undefined) slot.engine.setRecoveryEnabled(this.recoveryOverride);
     this.slots.replace(slot);
+    this.recordLiveRuns(parent, (store) => store.add({ parent, cap }));
     session.finished?.then(
       () => this.settleSlot(slot, undefined),
       (cause: unknown) => this.settleSlot(slot, messageOf(cause)),
@@ -466,10 +470,21 @@ export class UiController {
     slot.markSettled();
     const relaunchWanted = this.relaunchOnSettle.delete(slot.parentNumber);
     if (!this.slots.isCurrent(slot)) return;
+    this.recordLiveRuns(slot.parentNumber, (store) => store.remove(slot.parentNumber));
     if (failure) this.noteFor(slot.parentNumber)("warn", undefined, `the run ended with an error: ${failure}`);
     if (relaunchWanted) this.relaunch(slot);
     void this.startQueued();
     this.publish();
+  }
+
+  private recordLiveRuns(parent: number, change: (store: LiveRunsStore) => void): void {
+    const store = this.deps.liveRuns;
+    if (!store) return;
+    try {
+      change(store);
+    } catch (cause) {
+      this.noteFor(parent)("warn", undefined, `could not update the live-runs record, so resume-all may miss this run: ${messageOf(cause)}`);
+    }
   }
 
   private startQueued(): Promise<void>[] {

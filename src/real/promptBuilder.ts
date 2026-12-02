@@ -7,6 +7,7 @@ import { assertStagePromptPlaceholders, STAGE_PROMPT_PLACEHOLDER, type StageProm
 import { serviceRepoSlug } from "./ghClient.js";
 import type { ResolvedMemory } from "./memories.js";
 import { containerSkillPath, type RequiredSkill } from "./skills.js";
+import { spikeDefaultOf } from "../engine/spike.js";
 import {
   prSectionHeading,
   prSectionMarker,
@@ -223,6 +224,14 @@ function conflictPreamble(context: StagePromptContext): string[] {
   ];
 }
 
+function spikeNote(body: string): string[] {
+  if (!spikeDefaultOf(body)) return [];
+  return [
+    "This item is a spike. Unless the spec above records a human answer, implement the decision under `## Default if unanswered` — sandcastle only admits a spike once it was answered or its deadline passed.",
+    "",
+  ];
+}
+
 function sharedHeader(context: StagePromptContext): string[] {
   return [
     ...conflictPreamble(context),
@@ -235,6 +244,7 @@ function sharedHeader(context: StagePromptContext): string[] {
     context.item.body.trim() || "_(no body)_",
     "</issue-spec>",
     "",
+    ...spikeNote(context.item.body),
     "## Required reading (read these first, before writing any code)",
     bulletList(context.requiredReading, "_none declared_"),
     "",

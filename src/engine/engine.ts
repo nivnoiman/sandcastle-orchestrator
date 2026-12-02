@@ -12,6 +12,7 @@ import {
   type StageName,
   type WaitReason,
 } from "./adapters.js";
+import { doctorComment, gateRisk, type DoctorVerdict } from "./doctor.js";
 import { rebaseFailureKind, type FailureKind } from "./failureKind.js";
 import type { HumanGate } from "./humanGate.js";
 import {
@@ -36,6 +37,7 @@ import { resumePlacement, type ResumeEvidence } from "./resume.js";
 import { REWORK_LIMIT_DEFAULT, reworkComment, reworkLimitDetail } from "./rework.js";
 import { activeStageChain, commandFor, runningStageLabel, stageNames, type StageSpec } from "./stageChain.js";
 import { LocalSlots, type WorkerSlots } from "./slots.js";
+import { defaultAppliedComment, spikeDefaultOf } from "./spike.js";
 import { TRANSIENT_BACKOFF_MS, transientBackoffMs, transientSignature } from "./transient.js";
 import { messageOf } from "../messageOf.js";
 
@@ -72,6 +74,7 @@ interface ItemState {
   gate: HumanGate | undefined;
   recoveryAttempts: Partial<Record<FailureKind, number>>;
   doctorConsulted: FailureKind[];
+  doctorCase: DoctorCase | undefined;
   wait: WaitState | undefined;
   pullRequestUrl: string | undefined;
   transientRetries: number;
@@ -79,6 +82,16 @@ interface ItemState {
   reworkLimit: number;
   reworkBriefs: ReworkBrief[];
 }
+
+interface DoctorCase {
+  reason: string;
+  detail: string | undefined;
+  kind: FailureKind;
+  round: number;
+}
+
+/** After a split the tracker holds a new body; the retry waits one poll so its prompt reads it. */
+export const SPLIT_SETTLE_MS = 60_000;
 
 export interface EngineOptions {
   workerCap: number;
@@ -91,6 +104,8 @@ export interface EngineOptions {
   now?: () => number;
   /** Self-healing policies (ADR 0005); left out, or `enabled: false`, every failure parks as before. */
   recovery?: RecoverySettings;
+  /** How long a held spike waits for an answer before its stated default applies, unless its ticket sets `default_after`. */
+  spikeDefaultAfterMs?: number;
 }
 
 export interface RecoveryView {
@@ -150,6 +165,11 @@ function rebaseFailureDetail(cause: unknown): string {
   const files = cause.files.length > 0 ? ["", "conflicting files:", ...cause.files.map((file) => `- ${file}`)] : [];
   const output = cause.gitOutput.trim();
   return [cause.message, ...files, ...(output ? ["", output] : [])].join("\n");
+}
+
+function joinDetail(first: string | undefined, second: string | undefined): string | undefined {
+  const parts = [first?.trim(), second?.trim()].filter((part): part is string => Boolean(part));
+  return parts.length > 0 ? parts.join("\n\n") : undefined;
 }
 
 function slugify(title: string): string {
@@ -244,6 +264,7 @@ export class Engine {
   private recoveryOn: boolean;
   private readonly policies: Record<FailureKind, RecoveryPolicy>;
   private readonly runBudget: number | undefined;
+  private readonly spikeDefaultAfterMs: number | undefined;
   private budgetSpent = 0;
   private readonly ledger: LedgerEntry[] = [];
   private capLoweredUntil: number | undefined;
@@ -265,6 +286,7 @@ export class Engine {
     this.recoveryOn = recovery.enabled;
     this.policies = resolvePolicies(recovery.policies);
     this.runBudget = recovery.runBudget;
+    this.spikeDefaultAfterMs = options.spikeDefaultAfterMs;
     for (const item of model.items) this.states.set(item.number, this.freshState(item));
     for (const state of this.states.values()) this.setPhase(state, this.initialPhase(state.item));
   }
@@ -316,7 +338,9 @@ export class Engine {
     this.adoptPendingItems(nextByNumber);
     for (const state of this.statesByNumber()) {
       if (!PENDING_PHASES.includes(state.phase)) continue;
-      this.moveTo(state, this.initialPhase(state.item));
+      const phase = this.initialPhase(state.item);
+      if (phase !== state.phase) this.setPhase(state, phase);
+      this.reconcileLabel(state);
     }
     this.fillSlots();
   }
@@ -324,6 +348,11 @@ export class Engine {
   handleStageCompletion(completion: StageCompletion): void {
     const state = this.states.get(completion.itemNumber);
     if (!state) throw new Error(`completion for unknown item #${completion.itemNumber}`);
+    if (state.phase === "waiting" && state.wait?.reason === "doctor") {
+      this.handleDoctorCompletion(state, completion);
+      this.fillSlots();
+      return;
+    }
     if (state.phase !== "running") {
       throw new Error(`completion for #${completion.itemNumber} but its phase is "${state.phase}"`);
     }
@@ -373,6 +402,9 @@ export class Engine {
 
   retryItem(itemNumber: number): void {
     const state = this.requireState(itemNumber);
+    if (state.phase === "waiting" && state.wait?.reason === "doctor") {
+      throw new OperatorError(`the Doctor is diagnosing #${itemNumber} — wait for its verdict`);
+    }
     if (state.phase === "waiting") {
       const released = this.runHold.release();
       if (released) {
@@ -411,6 +443,7 @@ export class Engine {
     this.releaseTransientWaits(nowMs);
     this.releaseRecoveryWaits(nowMs);
     this.restoreCap(nowMs);
+    this.applySpikeDefaults(nowMs);
     if (this.runHold.reason === undefined) {
       for (const state of this.statesByNumber()) {
         if (state.phase !== "waiting" || state.wait?.reason !== "rate-limit") continue;
@@ -563,6 +596,7 @@ export class Engine {
       gate: undefined,
       recoveryAttempts: {},
       doctorConsulted: [],
+      doctorCase: undefined,
       wait: undefined,
       pullRequestUrl: undefined,
       transientRetries: 0,
@@ -658,6 +692,27 @@ export class Engine {
     );
   }
 
+  private applySpikeDefaults(nowMs: number): void {
+    for (const state of this.statesByNumber()) {
+      if (state.phase !== "held") continue;
+      const spike = spikeDefaultOf(state.item.body);
+      if (!spike) continue;
+      const afterMs = spike.afterMs ?? this.spikeDefaultAfterMs;
+      if (afterMs === undefined || nowMs < state.phaseSince + afterMs) continue;
+      try {
+        this.adapters.gh.swapLabels(state.item.number, "ready-for-human", "ready-for-agent");
+      } catch (cause) {
+        this.warn(state, "spike-default-label", `the spike's deadline passed but admitting it failed; retrying next tick: ${messageOf(cause)}`);
+        continue;
+      }
+      state.warned = undefined;
+      this.commentQuietly(state, defaultAppliedComment(spike.decision, afterMs), "the spike default");
+      this.adapters.ui.note(state.item.number, "nobody answered the spike in time — applied its stated default and admitted it");
+      state.item = { ...state.item, admission: "queued" };
+      this.moveTo(state, this.initialPhase(state.item));
+    }
+  }
+
   private releaseRecoveryWaits(nowMs: number): void {
     for (const state of this.statesByNumber()) {
       if (state.phase !== "waiting" || state.wait?.reason !== "recovery") continue;
@@ -682,7 +737,7 @@ export class Engine {
 
   private recover(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind | undefined): void {
     if (!this.recoveryOn || kind === undefined) {
-      this.park(state, reason, detail, kind, undefined);
+      this.park(state, reason, detail, kind, "decision");
       return;
     }
     const history = { attempts: state.recoveryAttempts[kind] ?? 0, doctorConsulted: state.doctorConsulted.includes(kind) };
@@ -692,16 +747,140 @@ export class Engine {
       return;
     }
     if (decision.kind === "doctor") {
-      this.consultDoctor(state, reason, detail, kind, history.attempts);
+      this.consultDoctor(state, reason, detail, kind);
       return;
     }
     this.record(state, kind, "park", history.attempts, reason);
     this.park(state, reason, detail, kind, decision.gate);
   }
 
-  private consultDoctor(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind, attempts: number): void {
-    this.record(state, kind, "park", attempts, reason);
-    this.park(state, reason, detail, kind, "budget-exhausted");
+  private consultDoctor(state: ItemState, reason: string, detail: string | undefined, kind: FailureKind): void {
+    const itemNumber = state.item.number;
+    const round = state.doctorConsulted.length + 1;
+    state.doctorConsulted = [...state.doctorConsulted, kind];
+    this.budgetSpent += 1;
+    state.doctorCase = { reason, detail, kind, round };
+    state.parkReason = undefined;
+    state.gate = undefined;
+    state.failureKind = kind;
+    state.wait = { reason: "doctor", resumeAt: undefined };
+    this.moveTo(state, "waiting");
+    this.record(state, kind, "doctor", round, reason);
+    this.adapters.ui.note(itemNumber, `${reason} (${kind}) — retries spent, consulting the Doctor (round ${round})`);
+    try {
+      this.adapters.sandbox.spawnDoctor({
+        itemNumber,
+        stage: this.stages[state.nextStageIndex]?.name ?? "develop",
+        repo: state.item.repo,
+        branch: state.branch,
+        integrationBranch: this.integrationBranch,
+        failureKind: kind,
+        reason,
+        detail,
+        round,
+        attempts: state.recoveryAttempts[kind] ?? 0,
+      });
+    } catch (cause) {
+      state.doctorCase = undefined;
+      state.wait = undefined;
+      this.park(state, `${reason} — the Doctor could not start`, joinDetail(messageOf(cause), detail), kind, "budget-exhausted");
+    }
+  }
+
+  private handleDoctorCompletion(state: ItemState, completion: StageCompletion): void {
+    const doctorCase = state.doctorCase;
+    if (!doctorCase) throw new Error(`#${state.item.number} waits on the Doctor but carries no case for it`);
+    state.doctorCase = undefined;
+    state.wait = undefined;
+    const verdict = completion.outcome === "success" ? completion.verdict : undefined;
+    if (!verdict) {
+      this.park(
+        state,
+        `${doctorCase.reason} — the Doctor gave no usable verdict`,
+        joinDetail(completion.detail, doctorCase.detail),
+        doctorCase.kind,
+        "budget-exhausted",
+      );
+      return;
+    }
+    const gated = gateRisk(verdict);
+    this.commentQuietly(state, doctorComment(doctorCase.round, doctorCase.kind, gated), "the Doctor's verdict");
+    this.adapters.ui.note(state.item.number, `Doctor: ${gated.action} at ${gated.risk} risk — ${gated.why}`);
+    this.applyVerdict(state, doctorCase, gated);
+  }
+
+  private applyVerdict(state: ItemState, doctorCase: DoctorCase, verdict: DoctorVerdict): void {
+    switch (verdict.action) {
+      case "retry":
+        this.resumeWaiting(state);
+        return;
+      case "retry-with-brief":
+        state.failureKind = undefined;
+        state.reworkLimit = Math.max(state.reworkLimit, state.reworkRound + 1);
+        this.sendBackToDevelop(state, { source: "doctor", story: verdict.brief });
+        return;
+      case "apply-default":
+        this.commentQuietly(state, `sandcastle applied the default the item states for its open question: ${verdict.decision}`, "the applied default");
+        this.resumeWaiting(state);
+        return;
+      case "split":
+        this.splitHumanStep(state, doctorCase, verdict);
+        return;
+      case "merge-infra-only":
+        this.mergeInfraOnly(state, doctorCase, verdict);
+        return;
+      case "escalate":
+        this.park(state, `${doctorCase.reason} — the Doctor asks: ${verdict.question}`, doctorCase.detail, doctorCase.kind, verdict.gate);
+        return;
+    }
+  }
+
+  private splitHumanStep(state: ItemState, doctorCase: DoctorCase, verdict: Extract<DoctorVerdict, { action: "split" }>): void {
+    const itemNumber = state.item.number;
+    let stripped: number;
+    try {
+      stripped = this.adapters.gh.stripCriteria(itemNumber, verdict.strippedCriteria);
+    } catch (cause) {
+      this.park(state, `${doctorCase.reason} — the Doctor's split failed`, joinDetail(messageOf(cause), doctorCase.detail), doctorCase.kind, "decision");
+      return;
+    }
+    if (stripped === 0) {
+      const lines = verdict.strippedCriteria.map((line) => `- ${line}`).join("\n");
+      this.park(state, `${doctorCase.reason} — the Doctor's split matched no line of #${itemNumber}`, joinDetail(lines, doctorCase.detail), doctorCase.kind, "decision");
+      return;
+    }
+    try {
+      const step = this.adapters.gh.createHumanStep({
+        parentNumber: this.parentNumber,
+        repo: state.item.repo,
+        title: verdict.humanTitle,
+        body: `${verdict.humanBody}\n\nSplit off #${itemNumber} by the sandcastle Doctor: only a human can do this step.`,
+      });
+      this.adapters.ui.note(itemNumber, `Doctor split the human step into #${step} and stripped ${stripped} line(s) from #${itemNumber}; retrying the rest`);
+    } catch (cause) {
+      const reason = `${doctorCase.reason} — the Doctor stripped ${stripped} line(s) from #${itemNumber} but could not open the human step "${verdict.humanTitle}"`;
+      this.park(state, reason, joinDetail(messageOf(cause), doctorCase.detail), doctorCase.kind, "decision");
+      return;
+    }
+    state.failureKind = undefined;
+    state.wait = { reason: "recovery", resumeAt: this.clock() + SPLIT_SETTLE_MS };
+    this.moveTo(state, "waiting");
+  }
+
+  private mergeInfraOnly(state: ItemState, doctorCase: DoctorCase, verdict: Extract<DoctorVerdict, { action: "merge-infra-only" }>): void {
+    if (this.stages[state.nextStageIndex]?.kind !== "verify") {
+      this.park(
+        state,
+        `${doctorCase.reason} — the Doctor proposed merging, but only a red verify gate can merge as infrastructure-only`,
+        verdict.evidence,
+        doctorCase.kind,
+        "decision",
+      );
+      return;
+    }
+    this.commentQuietly(state, `sandcastle merges despite the red gate — infrastructure only: ${verdict.evidence}`, "the infra-only merge note");
+    state.failureKind = undefined;
+    this.mergeItem(state);
   }
 
   private scheduleRetry(state: ItemState, reason: string, kind: FailureKind, decision: Extract<RecoveryDecision, { kind: "retry" }>): void {
@@ -953,6 +1132,7 @@ export class Engine {
     state.gate = undefined;
     state.recoveryAttempts = {};
     state.doctorConsulted = [];
+    state.doctorCase = undefined;
     state.wait = undefined;
     state.resolveAttempted = false;
     state.conflictFiles = [];

@@ -29,6 +29,12 @@ describe("self-healing config", () => {
     expect(() => parseSelfHealing({ flakeSignatures: { api: "timeout" } })).toThrow(/array of regex strings/);
   });
 
+  it("resumes in-flight runs at logon unless resumeOnBoot is false", () => {
+    expect(parseSelfHealing({}).resumeOnBoot).toBe(true);
+    expect(parseSelfHealing({ resumeOnBoot: false }).resumeOnBoot).toBe(false);
+    expect(() => parseSelfHealing({ resumeOnBoot: "no" })).toThrow(/resumeOnBoot must be true or false/);
+  });
+
   it("names the bad recovery key", () => {
     expect(() => parseSelfHealing({ recovery: { enabled: "yes" } })).toThrow(/recovery.enabled/);
     expect(() => parseSelfHealing({ recovery: { policies: { "made-up": {} } } })).toThrow(/made-up is not a failure kind/);

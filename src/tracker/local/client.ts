@@ -1,6 +1,6 @@
 import type { MergedPullRequest, StageLabel } from "../../engine/adapters.js";
 import type { TargetRepo } from "../../model/runModel.js";
-import type { CreateDraftPrInput, PullRequestRef, TrackerClient } from "../types.js";
+import type { CreateDraftPrInput, HumanStep, PullRequestRef, TrackerClient } from "../types.js";
 import { LocalItems } from "./items.js";
 import { LocalPullRequests, type LocalPullRequestDeps } from "./pullRequests.js";
 
@@ -40,6 +40,14 @@ export class LocalTrackerClient implements TrackerClient {
 
   closeIssue(itemNumber: number, mergedPullRequestUrl: string): void {
     this.items.closeIssue(itemNumber, mergedPullRequestUrl);
+  }
+
+  createHumanStep(step: HumanStep): number {
+    return this.items.createHumanStep(step);
+  }
+
+  stripCriteria(itemNumber: number, criteria: readonly string[]): number {
+    return this.items.stripCriteria(itemNumber, criteria);
   }
 
   issueComments(itemNumber: number): string[] {

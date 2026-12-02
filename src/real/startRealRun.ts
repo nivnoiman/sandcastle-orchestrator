@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { UiSink } from "../engine/adapters.js";
 import { Engine } from "../engine/engine.js";
+import { HOUR_MS } from "../engine/spike.js";
 import { createRunReader, ensureLocalRemote, localIssueStore } from "../tracker/index.js";
 import type { RunModel } from "../model/runModel.js";
 import { activeProject, integrationBase, type ProjectConfig } from "../project/projectConfig.js";
@@ -121,6 +122,7 @@ export async function startParentRun(host: ControlPlaneHost, options: ParentRunO
       slots,
       hold: plane.hold,
       recovery: activeProject().selfHealing.recovery,
+      spikeDefaultAfterMs: hoursToMs(activeProject().selfHealing.spikeDefaultAfterHours),
     });
     engineRef = engine;
     bundle.attach(engine);
@@ -333,4 +335,8 @@ export async function startParentRun(host: ControlPlaneHost, options: ParentRunO
     lease.release();
     throw cause;
   }
+}
+
+function hoursToMs(hours: number | undefined): number | undefined {
+  return hours === undefined ? undefined : hours * HOUR_MS;
 }

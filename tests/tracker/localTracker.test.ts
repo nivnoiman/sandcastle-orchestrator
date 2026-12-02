@@ -203,6 +203,35 @@ describe("local writer", () => {
   });
 });
 
+describe("local Doctor split", () => {
+  it("writes the human step as the feature's next item and strips criteria from the item text only", () => {
+    const { second } = seedFeature();
+    const store = new LocalIssueStore(join(root, ".scratch"));
+    const items = new LocalTrackerClient({
+      runner: new NodeCommandRunner(),
+      fs: nodeFileSystem,
+      layout: layoutFrom(join(root, ".sandcastle"), root),
+      store,
+      locate: () => ({ repo: "api", branch: "x" }),
+      itemOfBranch: () => undefined,
+      log: () => undefined,
+    });
+    items.comment(102, "- [ ] done is mentioned in a comment too");
+
+    expect(items.createHumanStep({ parentNumber: 100, repo: "web", title: "Create the Stripe account", body: "Store the key." })).toBe(103);
+    const step = store.find(103);
+    expect(step.data).toMatchObject({ labels: ["ready-for-human"], repo: "web" });
+    expect(step.body).toContain("# Create the Stripe account");
+
+    expect(items.stripCriteria(102, ["- [ ] done"])).toBe(1);
+    const after = readFileSync(second, "utf8");
+    expect(after).toContain("repo: web");
+    expect(after).not.toMatch(/^- \[ \] done$/m);
+    expect(items.issueComments(102)).toEqual(["- [ ] done is mentioned in a comment too"]);
+    expect(items.stripCriteria(102, ["nothing like this"])).toBe(0);
+  });
+});
+
 describe("local git remote and merge", () => {
   function codeRepo(): string {
     const dir = join(root, "code");

@@ -2,6 +2,8 @@ import { itemBranch } from "../engine/engine.js";
 import { auditedStageIndex, resumePlacement, type ResumeEvidence } from "../engine/resume.js";
 import { parkRecordsIn } from "../engine/parkComment.js";
 import { attemptsByKind, recoveryRecordsIn, type RecoveryRecord } from "../engine/recovery.js";
+import { doctorRecordsIn } from "../engine/doctor.js";
+import type { FailureKind } from "../engine/failureKind.js";
 import type { StageLabel } from "../engine/adapters.js";
 import { activeStageChain, type StageSpec } from "../engine/stageChain.js";
 import type { RunModel, TargetRepo } from "../model/runModel.js";
@@ -19,18 +21,27 @@ export interface ResumeEvidenceSources {
 }
 
 /** Recovery attempts since the latest park, plus that park: a readmitted item starts a fresh recovery budget. */
-export function sentinelEvidence(comments: readonly string[]): Pick<ResumeEvidence, "recoveryAttempts" | "park"> {
+export function sentinelEvidence(comments: readonly string[]): Pick<ResumeEvidence, "recoveryAttempts" | "doctorConsulted" | "park"> {
   let lastPark: ResumeEvidence["park"];
   let records: RecoveryRecord[] = [];
+  let consulted: FailureKind[] = [];
   for (const comment of comments) {
     const parks = parkRecordsIn(comment);
     if (parks.length > 0) {
       lastPark = parks.at(-1);
       records = [];
+      consulted = [];
     }
     records.push(...recoveryRecordsIn(comment));
+    for (const doctor of doctorRecordsIn(comment)) {
+      if (doctor.kind && !consulted.includes(doctor.kind)) consulted.push(doctor.kind);
+    }
   }
-  return { recoveryAttempts: attemptsByKind(records), ...(lastPark ? { park: lastPark } : {}) };
+  return {
+    recoveryAttempts: attemptsByKind(records),
+    ...(consulted.length > 0 ? { doctorConsulted: consulted } : {}),
+    ...(lastPark ? { park: lastPark } : {}),
+  };
 }
 
 function commentsOf(sources: ResumeEvidenceSources, itemNumber: number): string[] {

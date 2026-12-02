@@ -32,6 +32,41 @@ function prJson(overrides: Record<string, unknown> = {}): string {
   ]);
 }
 
+describe("Doctor split", () => {
+  it("opens the human step as a ready-for-human sub-issue of the parent", () => {
+    const { runner, gh } = harness();
+    runner.respond("issue create", `https://github.com/${HUB}/issues/321\n`);
+    runner.respond("api repos/example-org/hub/issues/321", "987654\n");
+    expect(gh.createHumanStep({ parentNumber: 16, repo: "api", title: "Create the account", body: "Do it." })).toBe(321);
+    const create = runner.find("issue create");
+    expect(create?.args).toEqual([
+      "issue", "create", "--repo", HUB, "--title", "Create the account", "--body-file", "-", "--label", "ready-for-human", "--label", "repo:api",
+    ]);
+    expect(create?.input).toBe("Do it.");
+    expect(runner.find("sub_issues")?.args).toEqual(["api", "-X", "POST", `repos/${HUB}/issues/16/sub_issues`, "-F", "sub_issue_id=987654"]);
+  });
+
+  it("strips the criteria lines from the item body and leaves an untouched body alone", () => {
+    const { runner, gh } = harness();
+    runner.respond("--json body", JSON.stringify({ body: "## Acceptance\n- [ ] Stripe account exists\n- [ ] API returns 200" }));
+    expect(gh.stripCriteria(17, ["Stripe account exists"])).toBe(1);
+    expect(runner.find("issue edit")?.input).toBe("## Acceptance\n- [ ] API returns 200");
+    expect(gh.stripCriteria(17, ["no such line"])).toBe(0);
+    expect(runner.findAll("issue edit")).toHaveLength(1);
+  });
+
+  it("fails fast on an empty or bodiless issue view instead of stripping nothing", () => {
+    const empty = harness();
+    empty.runner.respond("--json body", "");
+    expect(() => empty.gh.stripCriteria(17, ["x"])).toThrow(/gh issue view #17 gave no readable body/);
+
+    const bodiless = harness();
+    bodiless.runner.respond("--json body", JSON.stringify({ title: "t" }));
+    expect(() => bodiless.gh.stripCriteria(17, ["x"])).toThrow(/no body field/);
+    expect(bodiless.runner.findAll("issue edit")).toHaveLength(0);
+  });
+});
+
 describe("setStageLabel", () => {
   it("removes the other sc:* labels and adds the target in one edit", () => {
     const { runner, gh } = harness();

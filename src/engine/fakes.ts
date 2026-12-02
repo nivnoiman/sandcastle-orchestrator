@@ -10,6 +10,8 @@ import type {
   UiSink,
 } from "./adapters.js";
 import { RebaseConflictError } from "./adapters.js";
+import type { DoctorRequest } from "./doctor.js";
+import type { HumanStep } from "../tracker/types.js";
 
 export interface PendingStage {
   itemNumber: number;
@@ -35,6 +37,12 @@ export class RecordingAdapters implements Adapters {
   readonly comments: { itemNumber: number; body: string }[] = [];
   readonly closed: ClosedIssue[] = [];
   readonly killed: number[] = [];
+  readonly doctors: DoctorRequest[] = [];
+  readonly humanSteps: HumanStep[] = [];
+  failDoctor: ((itemNumber: number) => Error | undefined) | undefined;
+  failSplit: Error | undefined;
+  strippedLines: number | undefined;
+  failSwap: Error | undefined;
   failRebase: ((repo: TargetRepo, branch: string) => Error | undefined) | undefined;
   failSync: ((repo: TargetRepo, branch: string) => Error | undefined) | undefined;
   failCreateItemBranch: ((repo: TargetRepo, branch: string) => Error | undefined) | undefined;
@@ -60,6 +68,7 @@ export class RecordingAdapters implements Adapters {
       this.log.push(`remove-label #${itemNumber} ${label}`);
     },
     swapLabels: (itemNumber, removeLabel, addLabel) => {
+      if (this.failSwap) throw this.failSwap;
       this.log.push(`swap-labels #${itemNumber} ${removeLabel}→${addLabel}`);
     },
     comment: (itemNumber, body) => {
@@ -67,6 +76,17 @@ export class RecordingAdapters implements Adapters {
       if (failure) throw failure;
       this.log.push(`comment #${itemNumber} "${body}"`);
       this.comments.push({ itemNumber, body });
+    },
+    createHumanStep: (step) => {
+      if (this.failSplit) throw this.failSplit;
+      this.humanSteps.push(step);
+      const number = 900 + this.humanSteps.length;
+      this.log.push(`human-step #${number} under #${step.parentNumber} "${step.title}"`);
+      return number;
+    },
+    stripCriteria: (itemNumber, criteria) => {
+      this.log.push(`strip #${itemNumber} ${criteria.join(" | ")}`);
+      return this.strippedLines ?? criteria.length;
     },
     mergePullRequest: (itemNumber) => {
       const failure = this.failMerge?.(itemNumber);
@@ -109,6 +129,12 @@ export class RecordingAdapters implements Adapters {
       this.log.push(`run ${request.stage} #${request.itemNumber} [${request.repo}] ${request.branch}: ${request.command}`);
       this.pending.push({ itemNumber: request.itemNumber, stage: request.stage });
       this.commands.push(request);
+    },
+    spawnDoctor: (request) => {
+      const failure = this.failDoctor?.(request.itemNumber);
+      if (failure) throw failure;
+      this.log.push(`spawn doctor #${request.itemNumber} ${request.failureKind} round ${request.round}`);
+      this.doctors.push(request);
     },
     spawnResolve: (request) => {
       const failure = this.failSpawn?.(request.itemNumber, "verify");

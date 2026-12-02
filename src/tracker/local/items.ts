@@ -1,5 +1,5 @@
 import { isStageLabel, type StageLabel } from "../../engine/adapters.js";
-import type { TrackerItemReader, TrackerWriter } from "../types.js";
+import type { HumanStep, TrackerItemReader, TrackerWriter } from "../types.js";
 import { plainLabels, stageOf } from "./snapshot.js";
 import type { LocalIssueStore } from "./store.js";
 
@@ -49,6 +49,19 @@ export class LocalItems implements TrackerItemReader, TrackerWriter {
   closeIssue(itemNumber: number, mergedPullRequestUrl: string): void {
     this.store.appendComment(itemNumber, localClosingComment(mergedPullRequestUrl));
     this.store.updateIssue(itemNumber, "state", "closed");
+  }
+
+  createHumanStep(step: HumanStep): number {
+    return this.store.createItem(step.parentNumber, {
+      title: step.title,
+      body: step.body,
+      labels: ["ready-for-human"],
+      repo: step.repo,
+    });
+  }
+
+  stripCriteria(itemNumber: number, criteria: readonly string[]): number {
+    return this.store.stripText(itemNumber, criteria);
   }
 
   issueComments(itemNumber: number): string[] {

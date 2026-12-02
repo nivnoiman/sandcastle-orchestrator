@@ -2,7 +2,7 @@ export const PROVIDER_NAMES = ["claude", "codex", "cursor"] as const;
 export type ProviderName = (typeof PROVIDER_NAMES)[number];
 
 /** Every place an agent CLI runs; salvage runs under its stage's role. */
-export const AGENT_ROLES = ["develop", "simplify", "review", "resolve", "feature-verify", "feature-fix", "polish"] as const;
+export const AGENT_ROLES = ["develop", "simplify", "review", "resolve", "feature-verify", "feature-fix", "polish", "doctor"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
 
 export interface AgentChoice {
