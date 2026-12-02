@@ -15,6 +15,7 @@ import { testLayout } from "../real/support.js";
 import type { SecretsReload } from "../../src/real/env.js";
 import { ITEM_PHASES, phaseCounts, UI_STAGE_CHAIN, type UiState } from "../../src/ui/state.js";
 import { snapshot } from "../fixtures.js";
+import { waitEvent } from "../../src/ui/waitEvent.js";
 
 const PARENTS = [{ number: 16, title: "demo: toy feature", subIssues: 3, completedSubIssues: 0 }];
 
@@ -789,5 +790,52 @@ describe("per-run commands over http", () => {
     expect((await post("/api/runs/abc/stop")).status).toBe(400);
     expect((await post("/api/runs/16/cap", { cap: 0 })).status).toBe(400);
     expect((await post("/api/runs/99/pause")).status).toBe(409);
+  });
+});
+
+describe("waiting for attention over http", () => {
+  it("rejects a bad until or a timeout past the cap", async () => {
+    const { get } = await boot();
+    expect((await get("/api/wait?until=forever")).status).toBe(400);
+    expect((await get("/api/wait?timeoutMs=1500001")).status).toBe(400);
+    expect((await get("/api/wait?parent=99")).status).toBe(400);
+  });
+
+  it("answers complete at once when nothing is in flight", async () => {
+    const { get } = await boot();
+    expect(await get("/api/wait?until=complete")).toEqual({ status: 200, body: { event: "complete", items: [] } });
+  });
+
+  it("times out while a run is busy, and wakes when the run settles", async () => {
+    const { get, post, advance } = await bootRunning();
+    expect(await get("/api/wait?timeoutMs=50")).toEqual({ status: 200, body: { event: "timeout", items: [] } });
+    const waiting = get("/api/wait?until=complete&timeoutMs=5000");
+    await post("/api/runs/16/stop");
+    for (let step = 0; step < 20; step += 1) advance(1000);
+    expect(await waiting).toEqual({ status: 200, body: { event: "complete", items: [] } });
+  });
+
+  it("wakes for a gated park unless the caller already knows it", async () => {
+    const { state } = await bootRunning();
+    const current = await state();
+    const run = current.runs[0]!;
+    const parked = { ...run.items[0]!, phase: "parked" as const, gate: "decision" as const, parkReason: "which store?" };
+    const gated = { ...current, runs: [{ ...run, items: [parked, ...run.items.slice(1)] }] };
+    const query = { until: "attention" as const, parent: undefined, ignore: new Set<number>() };
+    expect(waitEvent(gated, query, [])).toEqual({ event: "gate", items: [{ number: parked.number, parent: 16, gate: "decision", question: "which store?" }] });
+    expect(waitEvent(gated, { ...query, ignore: new Set([parked.number]) }, [])).toBeUndefined();
+    expect(waitEvent(gated, { ...query, until: "complete" }, [])).toBeUndefined();
+  });
+
+  it("is not complete while Feature Verify or polish still runs, or while a queued run is opening", async () => {
+    const { state } = await bootRunning();
+    const current = await state();
+    const run = current.runs[0]!;
+    const query = { until: "complete" as const, parent: undefined, ignore: new Set<number>() };
+    const verifying = { ...current, queue: [], runs: [{ ...run, complete: true, settled: false }] };
+    expect(waitEvent(verifying, query, [])).toBeUndefined();
+    const settled = { ...verifying, runs: [{ ...run, complete: true, settled: true }] };
+    expect(waitEvent(settled, query, [17])).toBeUndefined();
+    expect(waitEvent(settled, query, [])).toEqual({ event: "complete", items: [] });
   });
 });

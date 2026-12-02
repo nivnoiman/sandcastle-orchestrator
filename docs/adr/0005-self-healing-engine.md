@@ -14,8 +14,8 @@ Investigation of the Bina and inviteNGO runs (2026-12-01): `park()` was terminal
 - **Liveness**: a container that is silent but CPU-busy is not idle. The Bash tool timeout is separate from the idle timeout. A per-stage wall clock is the hard stop.
 - **Agent auth**: `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) is the default, `ANTHROPIC_API_KEY` is also supported. Preflight warns when only the host login is available. `POST /api/secrets/reload` re-reads `.env.orchestrator`.
 - **Persistence** stays in GitHub and files: park, recovery and doctor comment sentinels rebuild counters on crash-resume. The lock and registry record `bootTime`, so entries from before a reboot are stale.
-- **Spikes** carry `default_after`. The global `spikeDefaultAfterHours` is the fallback. When the deadline passes, the Doctor applies the default.
-- **Boot autostart** (`sandcastle service install`) resumes live runs at logon and starts Docker Desktop if it is down.
+- **Spikes** carry `## Default if unanswered` and optionally `default_after`. The global `spikeDefaultAfterHours` is the fallback. When a held spike's deadline passes, the engine applies the stated default itself (a hub comment, `ready-for-agent`) without a Doctor call: the decision is already written down.
+- **Boot autostart** (`sandcastle service install`) resumes live runs at logon and starts Docker Desktop if it is down. Each control plane records its in-flight runs in `<stateDir>/.live-runs.json`; a run that settles leaves it.
 
 ## Considered Options
 

@@ -14,6 +14,7 @@ import { capValue, findItem, finishReport, launchPlan, parkedToRetry, queueRepor
 import { runPreflight, type PreflightReport } from "../src/real/preflight.js";
 import { resolveUiPort } from "../src/ui/server.js";
 import type { UiState } from "../src/ui/state.js";
+import { waitExitCode, WAIT_CLI_TIMEOUT_MS, type WaitEvent } from "../src/ui/waitEvent.js";
 import { messageOf } from "../src/messageOf.js";
 
 const USAGE = [
@@ -38,6 +39,8 @@ const USAGE = [
   "  resolve-conflict <item> [--parent=N]        retry one parked item — the gate re-runs and may resolve it with an agent",
   "  logs <item> [stage] [--bytes=N]    tail the newest recorded attempt for that item",
   "  finish [--parent=N]                assert the run is complete and print its integration → base pull requests",
+  "  wait [--until=attention|complete] [--parent=N] [--ignore=#,#] [--timeoutMs=N]",
+  "                                     block until a gated park needs a human (exit 10), every run settled (exit 0), or timeout (exit 2)",
   "",
   "  --parent=N picks the run; it may be left out while only one run exists or only one parent is live",
   "  --config=path (default SANDCASTLE_CONFIG, else the nearest .sandcastle/config.json at or above the cwd),",
@@ -122,7 +125,7 @@ async function api<T>(path: string, init?: { method: "POST" | "PUT" | "DELETE"; 
     headers: init ? { "content-type": "application/json", "x-sandcastle": "1" } : {},
     body: init ? JSON.stringify(init.body ?? {}) : undefined,
   });
-  const text = await response.text();
+  const text = (await response.text()).trimStart();
   const payload: unknown = text.startsWith("{") || text.startsWith("[") ? JSON.parse(text) : text;
   if (!response.ok) {
     const message = typeof payload === "object" && payload !== null ? String((payload as { error?: string }).error) : text;
@@ -377,6 +380,21 @@ async function logs(): Promise<void> {
   });
 }
 
+async function wait(): Promise<void> {
+  const query = new URLSearchParams({
+    until: flag("until") ?? "attention",
+    timeoutMs: String(flagNumber("timeoutMs", WAIT_CLI_TIMEOUT_MS)),
+  });
+  const parent = parentFlag();
+  if (parent !== undefined) query.set("parent", String(parent));
+  const ignore = flag("ignore");
+  if (ignore !== undefined) query.set("ignore", ignore.replace(/#/g, ""));
+  const result = await api<WaitEvent>(`/api/wait?${query.toString()}`);
+  const exitCode = waitExitCode(result.event);
+  print({ ok: true, ...result });
+  process.exit(exitCode);
+}
+
 async function finish(): Promise<void> {
   const report = finishReport(await api<UiState>("/api/state"), parentFlag());
   print(report);
@@ -402,6 +420,7 @@ const COMMANDS: Record<string, () => Promise<void>> = {
   "resolve-conflict": resolveConflict,
   logs,
   finish,
+  wait,
 };
 
 const chosen = command ? COMMANDS[command] : undefined;

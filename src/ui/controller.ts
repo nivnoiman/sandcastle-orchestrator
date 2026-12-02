@@ -148,6 +148,11 @@ export class UiController {
     };
   }
 
+  /** Parents taken off the queue (or relaunched) whose run is still opening, so not yet in `state().runs`. */
+  startingParents(): number[] {
+    return this.slots.startingParents();
+  }
+
   async parents(): Promise<ParentSummary[]> {
     const listed = await this.deps.listParents();
     const known = new Set(listed.map((parent) => parent.number));
