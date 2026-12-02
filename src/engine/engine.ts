@@ -12,7 +12,7 @@ import {
   type StageName,
   type WaitReason,
 } from "./adapters.js";
-import { doctorComment, gateRisk, type DoctorVerdict } from "./doctor.js";
+import { doctorComment, gateRisk, riskLine, type DoctorVerdict } from "./doctor.js";
 import { rebaseFailureKind, type FailureKind } from "./failureKind.js";
 import type { HumanGate } from "./humanGate.js";
 import {
@@ -880,7 +880,7 @@ export class Engine {
     }
     this.commentQuietly(
       state,
-      `sandcastle merges despite the red gate — infrastructure only: ${verdict.evidence}\n\nRisk: **${verdict.risk}** — ${verdict.why}`,
+      `sandcastle merges despite the red gate — infrastructure only: ${verdict.evidence}\n\n${riskLine(verdict)}`,
       "the infra-only merge note",
     );
     state.failureKind = undefined;
