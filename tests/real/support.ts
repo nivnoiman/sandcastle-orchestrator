@@ -4,6 +4,7 @@ import type { RunModel, WorkItem } from "../../src/model/runModel.js";
 import { DEFAULT_AGENTS } from "../../src/project/agentsConfig.js";
 import { DEFAULT_STAGES } from "../../src/project/stagesConfig.js";
 import { DEFAULT_MONGO_IMAGE } from "../../src/project/projectConfig.js";
+import { STAGE_WALL_CLOCK_DEFAULT, TOOL_TIMEOUT_DEFAULT } from "../../src/project/selfHealingConfig.js";
 import { DEFAULT_JEST_WORKERS, type OrchestratorConfig } from "../../src/real/env.js";
 import { TEST_PROJECT } from "../setup.js";
 
@@ -50,6 +51,9 @@ export function testConfig(overrides: Partial<OrchestratorConfig> = {}): Orchest
     emptyStageRetries: 0,
     verify: TEST_PROJECT.verify,
     verifyServices: { ...TEST_VERIFY_SERVICES },
+    toolTimeoutSeconds: TOOL_TIMEOUT_DEFAULT,
+    stageWallClockSeconds: STAGE_WALL_CLOCK_DEFAULT,
+    flakeSignatures: {},
     ...overrides,
   };
 }

@@ -2,6 +2,7 @@ import type { UiSink } from "../engine/adapters.js";
 import type { ProviderName } from "../project/agentsConfig.js";
 import { OperatorError } from "../engine/operatorError.js";
 import { activeStageChain } from "../engine/stageChain.js";
+import type { RecoveryView } from "../engine/engine.js";
 import { isParentReference, parseParentInputs, type ParentInput } from "../gh/parentInput.js";
 import type { ParentSummary, RunSnapshot } from "../tracker/types.js";
 import { loadRunModel, type RunModel } from "../model/runModel.js";
@@ -9,10 +10,11 @@ import type { TrackerKind } from "../project/projectConfig.js";
 import { scrubProbeError, type AuthRecheck } from "../real/authHold.js";
 import { parseAttemptId, type AttemptChunk, type AttemptRecord } from "../real/attemptLog.js";
 import type { ResetPlan, ResetReport } from "../real/reset.js";
-import { IDLE_TIMEOUT_DEFAULT } from "../real/env.js";
+import { IDLE_TIMEOUT_DEFAULT, type SecretsReload } from "../real/env.js";
 import { ParentRunSlot, ParentRunSlots, type QuietFor, type Session, type SlotNote } from "./parentRunSlot.js";
 import { quietInfo } from "./quiet.js";
 import { RunQueue, type QueueMode } from "./runQueue.js";
+import type { LiveRunsStore } from "./liveRuns.js";
 import {
   idleFeatureVerify,
   idlePolish,
@@ -72,8 +74,12 @@ export interface ControllerDeps {
   globalCap?: GlobalCapControl | undefined;
   reset?: ResetOps | undefined;
   now: () => Date;
+  /** Real mode: re-reads .env.orchestrator into the live control plane. */
+  reloadSecrets?: (() => SecretsReload) | undefined;
   /** Per-agent idle timeout in seconds; Quiet starts at half of it. */
   idleTimeoutSeconds?: number;
+  /** Real mode: the runs in flight, for `sandcastle resume-all` after a reboot. */
+  liveRuns?: LiveRunsStore | undefined;
 }
 
 export type UiEvent = { kind: "state"; state: UiState } | { kind: "feed"; line: UiFeedLine };
@@ -104,6 +110,7 @@ export function parentList(parents: readonly number[]): string {
 
 export class UiController {
   private readonly slots = new ParentRunSlots();
+  private recoveryOverride: boolean | undefined;
   private resetting = false;
   private queuePaused: boolean;
   private readonly queue: RunQueue;
@@ -116,6 +123,7 @@ export class UiController {
   private readonly added = new Map<number, ParentSummary>();
   private readonly startingFromQueue = new Set<number>();
   private readonly removedWhileStarting = new Set<number>();
+  private readonly relaunchOnSettle = new Set<number>();
   private authRecheck: Promise<AuthRecheck> | undefined;
   private authRecheckError: string | undefined;
 
@@ -138,6 +146,11 @@ export class UiController {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /** Parents taken off the queue (or relaunched) whose run is still opening, so not yet in `state().runs`. */
+  startingParents(): number[] {
+    return this.slots.startingParents();
   }
 
   async parents(): Promise<ParentSummary[]> {
@@ -340,6 +353,29 @@ export class UiController {
     return { ...hold, probe: { running: this.authRecheck !== undefined, providers: this.authProviders(), error: this.authRecheckError } };
   }
 
+  /** The self-healing kill switch: applies to every run on this control plane, and to runs started later. */
+  setRecoveryEnabled(enabled: boolean): void {
+    this.recoveryOverride = enabled;
+    for (const slot of this.slots.all()) {
+      if (!slot.settled()) slot.engine.setRecoveryEnabled(enabled);
+    }
+    this.note("note", undefined, enabled ? "self-healing turned on" : "self-healing turned off — failures park for a human");
+    this.publish();
+  }
+
+  recovery(parent: number): RecoveryView {
+    return this.slots.require(parent).engine.recoveryView();
+  }
+
+  reloadSecrets(): SecretsReload {
+    const reload = this.deps.reloadSecrets;
+    if (!reload) throw new OperatorError("secrets reload needs a real control plane — a dry run holds no secrets");
+    const result = reload();
+    this.note("note", undefined, `re-read .env.orchestrator — GH_TOKEN ${result.ghToken ? "set" : "missing"}, agent auth: ${result.agentAuth}`);
+    this.publish();
+    return result;
+  }
+
   async recheckAuth(parent: number): Promise<AuthRecheck> {
     const slot = this.slots.require(parent);
     const recheck = slot.session.recheckAuth;
@@ -425,7 +461,9 @@ export class UiController {
       },
     });
     const slot = new ParentRunSlot(result.model, session);
+    if (this.recoveryOverride !== undefined) slot.engine.setRecoveryEnabled(this.recoveryOverride);
     this.slots.replace(slot);
+    this.recordLiveRuns(parent, (store) => store.add({ parent, cap }));
     session.finished?.then(
       () => this.settleSlot(slot, undefined),
       (cause: unknown) => this.settleSlot(slot, messageOf(cause)),
@@ -435,10 +473,23 @@ export class UiController {
 
   private settleSlot(slot: ParentRunSlot, failure: string | undefined): void {
     slot.markSettled();
+    const relaunchWanted = this.relaunchOnSettle.delete(slot.parentNumber);
     if (!this.slots.isCurrent(slot)) return;
+    this.recordLiveRuns(slot.parentNumber, (store) => store.remove(slot.parentNumber));
     if (failure) this.noteFor(slot.parentNumber)("warn", undefined, `the run ended with an error: ${failure}`);
+    if (relaunchWanted) this.relaunch(slot);
     void this.startQueued();
     this.publish();
+  }
+
+  private recordLiveRuns(parent: number, change: (store: LiveRunsStore) => void): void {
+    const store = this.deps.liveRuns;
+    if (!store) return;
+    try {
+      change(store);
+    } catch (cause) {
+      this.noteFor(parent)("warn", undefined, `could not update the live-runs record, so resume-all may miss this run: ${messageOf(cause)}`);
+    }
   }
 
   private startQueued(): Promise<void>[] {
@@ -592,8 +643,31 @@ export class UiController {
   }
 
   retryItem(itemNumber: number): void {
-    this.slots.requireForItem(itemNumber).engine.retryItem(itemNumber);
+    const slot = this.slots.requireForItem(itemNumber);
+    slot.engine.retryItem(itemNumber);
+    if (slot.ended()) this.relaunchEnded(slot, itemNumber);
     this.publish();
+  }
+
+  private relaunchEnded(slot: ParentRunSlot, itemNumber: number): void {
+    const parent = slot.parentNumber;
+    if (slot.settled()) {
+      this.noteFor(parent)("note", itemNumber, `re-queued after #${parent}'s run ended — starting #${parent} again to pick it up`);
+      this.relaunch(slot);
+      return;
+    }
+    this.relaunchOnSettle.add(parent);
+    this.noteFor(parent)("note", itemNumber, `re-queued while #${parent} is stopping — #${parent} starts again once it settles`);
+  }
+
+  private relaunch(slot: ParentRunSlot): void {
+    const parent = slot.parentNumber;
+    const cap = slot.engine.cap();
+    const started = this.startRefusal() === undefined ? this.startRun({ parent, cap }) : this.queueRuns([parent], cap);
+    started.catch((cause: unknown) => {
+      this.noteFor(parent)("warn", undefined, `#${parent} could not start again: ${messageOf(cause)}`);
+      this.publish();
+    });
   }
 
   commentItem(itemNumber: number, body: string): void {

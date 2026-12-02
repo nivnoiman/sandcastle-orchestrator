@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { assertGitControlUnchanged, releaseGitControl, snapshotGitControl, type GitControlSnapshot } from "./gitGuard.js";
+import { assertGitControlUnchanged, GitControlTampered, releaseGitControl, snapshotGitControl, type GitControlSnapshot } from "./gitGuard.js";
+import { failureKindOf, flakeSignature, KindedFailure, type FailureKind } from "../engine/failureKind.js";
 import type {
   CommandStageRequest,
   SandboxRunner,
@@ -13,14 +14,20 @@ import type {
   VerifyRequest,
 } from "../engine/adapters.js";
 import { reworkRoundOf } from "../engine/rework.js";
+import type { DoctorRequest, DoctorVerdict } from "../engine/doctor.js";
+import { buildDoctorPrompt } from "./doctor/prompt.js";
+import { doctorAgent } from "./doctor/runDoctor.js";
+import { readDoctorVerdict } from "./doctor/verdict.js";
 import { boundedTail, fencedBlock } from "../markdown.js";
 import type { TargetRepo } from "../model/runModel.js";
 import { agentWaitFrom, commandFailureDetail, isAgentWait, transientWaitFrom } from "./agentFailure.js";
 import type { AttemptLogStore, AttemptWriter } from "./attemptLog.js";
+import { containerActivityProbe } from "./activityProbe.js";
 import {
   isAgentIdleTimeout,
   runWithIdleTimeout,
   type CommandRunner,
+  type IdleOptions,
 } from "./commandRunner.js";
 import {
   claudeProvider,
@@ -45,10 +52,10 @@ import {
   withContainerEnvFile,
   type ContainerSpec,
 } from "./docker.js";
-import { bootstrapScript, checkCommand, salvageIdleTimeout, stageCheckCommands, type OrchestratorConfig } from "./env.js";
+import { bootstrapScript, checkCommand, foregroundOnlyBashEnv, salvageIdleTimeout, stageCheckCommands, type OrchestratorConfig } from "./env.js";
 import { buildStageCheckFixPrompt, installPrePushHookCommand, STAGE_HOOKS_GIT_ENV, stageChecksNote } from "./stageGate.js";
 import type { FileSystemPort } from "./fileSystem.js";
-import { commitSubjectsAhead, countCommitsAhead, isRebasedOnto, resolveGitDir } from "./gitOps.js";
+import { AGENT_IDENTITY, commitLeftovers, commitSubjectsAhead, countCommitsAhead, isRebasedOnto, resolveGitDir } from "./gitOps.js";
 import type { PullRequestOps } from "./ghClient.js";
 import { CONTAINER_HOME, repoRoot, toDockerPath, worktreePath, type SandcastleLayout } from "./paths.js";
 import {
@@ -97,7 +104,6 @@ export const CONTAINER_LOCAL_ENTRIES = ["node_modules", ".jest-cache"] as const;
 export type WorkspaceMode = "bind" | "copy";
 
 const GIT_DIR_MARKER = "/.git/";
-const AGENT_IDENTITY = { name: "sandcastle agent", email: "noreply@anthropic.com" };
 
 export interface SandboxRunnerDeps {
   runner: CommandRunner;
@@ -124,7 +130,18 @@ interface StageResult {
   resolved?: boolean;
   detail?: string;
   rework?: ReworkRequest;
+  failureKind?: FailureKind;
+  verdict?: DoctorVerdict;
   endedWithoutCommitsOrEvidence?: boolean;
+}
+
+export function stageFailureKind(cause: unknown): FailureKind | undefined {
+  const known = failureKindOf(cause);
+  if (known) return known;
+  if (isAgentIdleTimeout(cause)) return "idle-timeout";
+  if (cause instanceof GitControlTampered) return "git-guard";
+  if (cause instanceof CheckFailure) return "stage-checks-red";
+  return undefined;
 }
 
 export const EMPTY_RETRY_NOTE =
@@ -205,15 +222,6 @@ export function containerGitDir(absoluteGitDir: string): string {
   return `${CONTAINER_GITDIR}/${normalized.slice(marker + GIT_DIR_MARKER.length)}`;
 }
 
-function foregroundOnlyBashEnv(idleTimeoutSeconds: number): Record<string, string> {
-  const timeoutMs = String(idleTimeoutSeconds * 1000);
-  return {
-    BASH_DEFAULT_TIMEOUT_MS: timeoutMs,
-    BASH_MAX_TIMEOUT_MS: timeoutMs,
-    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
-  };
-}
-
 export function containerEnv(
   config: OrchestratorConfig,
   gitDir: string,
@@ -229,7 +237,7 @@ export function containerEnv(
     GIT_COMMITTER_NAME: AGENT_IDENTITY.name,
     GIT_COMMITTER_EMAIL: AGENT_IDENTITY.email,
     JEST_MAX_WORKERS: config.jestWorkers,
-    ...foregroundOnlyBashEnv(config.idleTimeoutSeconds),
+    ...foregroundOnlyBashEnv(config.toolTimeoutSeconds),
   };
   Object.assign(env, provider.authEnv(config), extra);
   return env;
@@ -344,6 +352,33 @@ export class DockerSandboxRunner implements SandboxRunner {
     this.launch(request.itemNumber, "verify", (attempt) => this.runResolve(request, attempt), "resolve");
   }
 
+  spawnDoctor(request: DoctorRequest): void {
+    this.deps.context.rememberBranch(request.itemNumber, request.branch);
+    this.launch(request.itemNumber, request.stage, (attempt) => this.runDoctor(request, attempt), "doctor");
+  }
+
+  private async runDoctor(request: DoctorRequest, attempt: string): Promise<StageResult> {
+    const worktree = this.requireWorktree(request.repo, request.branch);
+    const agent = doctorAgent(this.deps.config);
+    const prompt = buildDoctorPrompt({
+      request,
+      context: this.deps.context.resolveContext(request),
+      pullRequestBody: this.deps.gh.findPullRequest(request.repo, request.branch)?.body,
+      commitSubjects: commitSubjectsAhead(this.deps.runner, worktree, request.integrationBranch),
+    });
+    let answer = "";
+    await this.inContainer("doctor", attempt, request, worktree, agent, async (container) => {
+      answer = await this.runAgent(container, prompt, agent, this.deps.config.idleTimeoutSeconds, request.itemNumber, attempt);
+    }, "copy");
+    const reading = readDoctorVerdict(answer);
+    if ("error" in reading) {
+      this.deps.warn(request.itemNumber, reading.error);
+      return { outcome: "failure", detail: reading.error };
+    }
+    this.deps.log(`#${request.itemNumber} Doctor verdict: ${reading.verdict.action} (${reading.verdict.risk} risk)`);
+    return { outcome: "success", verdict: reading.verdict };
+  }
+
   kill(itemNumber: number): void {
     const attempt = this.currentAttempt.get(itemNumber);
     if (!attempt) {
@@ -403,9 +438,10 @@ export class DockerSandboxRunner implements SandboxRunner {
           return;
         }
         const detail = this.describe(cause);
+        const failureKind = stageFailureKind(cause);
         this.finishLog(attempt, "failure");
         this.deps.warn(itemNumber, `${stage} stage failed: ${detail}`);
-        this.report(attempt, { itemNumber, stage, outcome: "failure", detail });
+        this.report(attempt, { itemNumber, stage, outcome: "failure", detail, ...(failureKind ? { failureKind } : {}) });
       },
     );
   }
@@ -489,7 +525,8 @@ export class DockerSandboxRunner implements SandboxRunner {
       }
       this.pushLocalTrackerBranchFromHost(worktree, request.branch);
       const { endedWithoutCommitsOrEvidence, ...result } = this.settleOutcome(request, worktree, baseline);
-      if (!endedWithoutCommitsOrEvidence || retry >= maxRetries) return result;
+      if (!endedWithoutCommitsOrEvidence) return result;
+      if (retry >= maxRetries) return { ...result, failureKind: "empty-stage" };
       this.deps.warn(request.itemNumber, `${request.stage} stage ended with no commits - retry ${retry + 1}/${maxRetries}`);
     }
   }
@@ -515,13 +552,14 @@ export class DockerSandboxRunner implements SandboxRunner {
   }
 
   private async salvage(request: SpawnRequest, attempt: string, worktree: string, cause: unknown, baseline: number | undefined): Promise<void> {
+    this.commitIdleLeftovers(request, worktree);
     const decision = this.salvageDecision(request, worktree, baseline);
     if (decision.kind !== "run") {
       this.deps.warn(request.itemNumber, decision.reason);
       if (decision.kind === "abandon") throw cause;
       return;
     }
-    const budget = salvageIdleTimeout(this.deps.config.idleTimeoutSeconds);
+    const budget = this.deps.config.idleTimeoutSeconds;
     this.deps.warn(
       request.itemNumber,
       `${decision.reason} — running a constrained salvage pass in a fresh container (${budget}s idle budget)`,
@@ -536,7 +574,18 @@ export class DockerSandboxRunner implements SandboxRunner {
     } catch (salvageCause) {
       if (isAgentWait(salvageCause)) throw salvageCause;
       const reason = messageOf(salvageCause);
-      throw new Error(`${request.stage} idle-timed out; salvage pass also failed: ${reason.slice(0, 300)}`);
+      throw new KindedFailure("salvage-failed", `${request.stage} idle-timed out; salvage pass also failed: ${reason.slice(0, 300)}`);
+    }
+  }
+
+  private commitIdleLeftovers(request: SpawnRequest, worktree: string): void {
+    const subject = `${stageCommitTag(request.stage)} uncommitted work left when the ${request.stage} agent idle-timed out`;
+    try {
+      const paths = commitLeftovers(this.deps.runner, worktree, subject, AGENT_IDENTITY);
+      if (paths.length === 0) return;
+      this.deps.warn(request.itemNumber, `committed ${paths.length} uncommitted file(s) the idle-timed-out agent left on ${request.branch}`);
+    } catch (cause) {
+      this.deps.warn(request.itemNumber, `could not commit the idle-timed-out agent's leftovers on ${request.branch}: ${messageOf(cause)}`);
     }
   }
 
@@ -609,7 +658,7 @@ export class DockerSandboxRunner implements SandboxRunner {
     }
     const unfixable = unfixableReason(pullRequest.body, stage, round);
     if (unfixable) {
-      throw new Error(`${stage} declared the work unfixable in place on ${pullRequest.url}: ${unfixable}`);
+      throw new KindedFailure("unfixable", `${stage} declared the work unfixable in place on ${pullRequest.url}: ${unfixable}`);
     }
     const story = stage === "simplify" ? undefined : needsReworkStory(pullRequest.body, round, stage);
     if (story) {
@@ -802,8 +851,20 @@ export class DockerSandboxRunner implements SandboxRunner {
     if (!this.isReworkableRed(cause, attempt)) throw cause;
     const worktree = this.requireWorktree(request.repo, request.branch);
     const subjects = commitSubjectsAhead(this.deps.runner, worktree, request.integrationBranch);
+    const flake = this.knownFlakeFailure(request, what, cause);
+    if (flake) {
+      const reworkWhenSelfHealingOff = rework(cause, subjects);
+      return { ...flake, rework: reworkWhenSelfHealingOff };
+    }
     this.deps.warn(request.itemNumber, `${what} red — sending it back to develop: ${cause.message.slice(0, 300)}`);
     return { outcome: "failure", detail: this.describe(cause), rework: rework(cause, subjects) };
+  }
+
+  private knownFlakeFailure(request: { itemNumber: number; repo: TargetRepo }, what: string, cause: CheckFailure): StageResult | undefined {
+    const signature = flakeSignature(`${cause.message}\n${cause.outputTail}`, this.deps.config.flakeSignatures[request.repo] ?? []);
+    if (!signature) return undefined;
+    this.deps.warn(request.itemNumber, `${what} red on a known flake (${signature.slice(0, 120)}) — retried rather than reworked while self-healing is on`);
+    return { outcome: "failure", detail: this.describe(cause), failureKind: "flake" };
   }
 
   private isReworkableRed(cause: unknown, attempt: string): cause is CheckFailure {
@@ -854,7 +915,7 @@ export class DockerSandboxRunner implements SandboxRunner {
                 teeChecks(chunk);
               },
             }),
-            this.deps.config.idleTimeoutSeconds,
+            this.cpuAwareLivenessWithWallClock(container, this.deps.config.idleTimeoutSeconds),
           );
         } catch (cause) {
           throw new CheckFailure(command, tail.text(), cause);
@@ -928,7 +989,11 @@ export class DockerSandboxRunner implements SandboxRunner {
   }
 
   private stageCheckFailureResult(request: SpawnRequest, attempt: string, cause: unknown, commands: readonly string[]): StageResult {
-    if (request.stage === "develop") throw cause;
+    if (request.stage === "develop") {
+      const flake = this.isReworkableRed(cause, attempt) ? this.knownFlakeFailure(request, "develop stage checks", cause) : undefined;
+      if (flake) return flake;
+      throw cause;
+    }
     return this.reworkOnRed(request, attempt, cause, `${request.stage} stage checks`, (failure, subjects) => ({
       source: request.stage,
       story: commandReworkStory({ ...request, command: commands.join(" && ") }, failure, subjects),
@@ -1031,21 +1096,30 @@ export class DockerSandboxRunner implements SandboxRunner {
     idleSeconds: number,
     itemNumber: number,
     attempt: string,
-  ): Promise<void> {
+  ): Promise<string> {
     const described = describeAgent(agent);
     this.deps.log(`#${itemNumber} agent starting (idle budget ${idleSeconds}s, model ${described})`);
     try {
-      await runWithIdleTimeout(
+      const { stdout } = await runWithIdleTimeout(
         this.deps.runner,
         execRequest(container, agent.provider.command(agent.model), {
           input: prompt,
           onOutput: this.tee(attempt, `\n--- agent (${described}) ---\n`),
         }),
-        idleSeconds,
+        this.cpuAwareLivenessWithWallClock(container, idleSeconds),
       );
+      return stdout;
     } catch (cause) {
       throw agentWaitFrom(cause, agent.provider.classify) ?? transientWaitFrom(cause) ?? cause;
     }
+  }
+
+  private cpuAwareLivenessWithWallClock(container: string, idleTimeoutSeconds: number): IdleOptions {
+    return {
+      idleTimeoutSeconds,
+      wallClockSeconds: Math.max(this.deps.config.stageWallClockSeconds, idleTimeoutSeconds),
+      busy: containerActivityProbe(this.deps.runner, container, { onError: this.deps.log }).busy,
+    };
   }
 
   private requireWorktree(repo: TargetRepo, branch: string): string {

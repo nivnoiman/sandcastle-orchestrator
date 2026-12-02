@@ -46,12 +46,17 @@ export function trustWorkspaceCommand(): string {
   return `node -e '${TRUST_WORKSPACE_SCRIPT}'`;
 }
 
+export function dropHostLoginWhenEnvAuthCommand(): string {
+  return `{ [ -z "\${CLAUDE_CODE_OAUTH_TOKEN:-}\${ANTHROPIC_API_KEY:-}" ] || rm -f ${CONTAINER_HOME}/.claude/.credentials.json; }`;
+}
+
 export function hydrateHomeCommand(): string {
   return [
     "set -o pipefail",
     `rm -rf ${CONTAINER_HOME}/.claude ${CONTAINER_HOME}/.claude.json`,
     `mkdir -p ${CONTAINER_HOME}/.claude`,
     tarCopyCommand(HOST_CLAUDE_DIR, HYDRATE_COPIED_ENTRIES, `${CONTAINER_HOME}/.claude`),
+    dropHostLoginWhenEnvAuthCommand(),
     `cp -a --no-preserve=ownership ${HOST_CLAUDE_JSON} ${CONTAINER_HOME}/.claude.json`,
     trustWorkspaceCommand(),
     `git config --global core.autocrlf ${CONTAINER_AUTOCRLF}`,

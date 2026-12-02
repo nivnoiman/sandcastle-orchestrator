@@ -128,7 +128,9 @@ A multi-repo example with a compose verify environment is in [`examples/demo/.sa
 | `imageTag` | `sandcastle:latest` | Agent image |
 | `memoryProject` | derived from the project root | `~/.claude/projects/<this>/memory` holds `load_bearing_memories` |
 | `stateDir` | `<project>/.sandcastle` | Env files, logs, lock, queue, `ui-<parent>.log` |
-| `idleTimeoutSeconds` | `1200` | Per-agent idle budget in seconds (positive number, clamped to [60, 7200]). `--idle-timeout` and `SANDCASTLE_IDLE_TIMEOUT` (in `<project>/.sandcastle/.env.orchestrator`) win over it. Also bounds a single foreground Bash call in the container, so set it above your longest test run |
+| `idleTimeoutSeconds` | `1200` | Per-agent idle budget in seconds (positive number, clamped to [60, 7200]). `--idle-timeout` and `SANDCASTLE_IDLE_TIMEOUT` (in `<project>/.sandcastle/.env.orchestrator`) win over it. A silent but CPU-busy container counts as alive |
+| `toolTimeoutSeconds` | `3600` | Bash tool timeout inside agent containers: bounds one foreground command, so set it above your longest test run |
+| `stageWallClockSeconds` | `10800` | Hard stop for one agent or check command, however busy it looks |
 | `repos.<name>.github` | required | `owner/name`. `<name>` is what the `repo:<name>` label says. |
 | `repos.<name>.path` | `.` for the hub repo, else `../<name>` | Local checkout, relative to the project root |
 | `repos.<name>.bootstrap` | none | Runs in every agent container before work (`npm ci`, `pnpm install ...`) |
@@ -139,6 +141,10 @@ A multi-repo example with a compose verify environment is in [`examples/demo/.sa
 | `ui.port` | `7777` | Control plane port for this project |
 | `agents` | `{ "default": "claude" }` | Which agent CLI runs each stage, see [Agent providers](#agent-providers) |
 | `stages` | `["develop", "simplify", "review", "verify"]` | The per-item stage chain, see [Stages](#stages) |
+| `recovery` | `{ "enabled": true }` | Self-healing ([ADR 0005](docs/adr/0005-self-healing-engine.md)): `enabled` (the kill switch), `runBudget` (default 4 × items), `policies.<failure kind>` overrides `retries`, `backoffMs`, `adjust`, `then` |
+| `flakeSignatures.<repo>` | none | Regexes whose match in a red check's output marks a flake: retried, not reworked |
+| `spikeDefaultAfterHours` | none | How long a held spike waits for an answer before its `## Default if unanswered` applies. A ticket's `default_after: <N>h` wins. |
+| `resumeOnBoot` | `true` | `sandcastle resume-all` (the logon task) relaunches this project's in-flight runs |
 
 ### Stage checks
 
@@ -343,6 +349,8 @@ See [ADR 0004](docs/adr/0004-tracker-seam-and-local-tracker.md).
 | `sandcastle skills install [--check] [--force]` | Install the shipped skills and commands into `~/.claude` |
 | `sandcastle skills update-vendor` | Re-fetch the vendored mattpocock/skills |
 | `sandcastle sync-claude <source ~/.claude>` | Copy skills, memories and credentials into the agent home |
+| `sandcastle service install\|uninstall` | Windows logon task that runs `resume-all` a minute after sign-in |
+| `sandcastle resume-all` | Start Docker Desktop if it is down, then relaunch every run that was in flight in a Known Project with `resumeOnBoot`. Logs to `~/.sandcastle/resume-all.log`. |
 
 **Operating a run** (JSON out; also available as `sandcastle ops <command>`)
 
@@ -364,6 +372,7 @@ See [ADR 0004](docs/adr/0004-tracker-seam-and-local-tracker.md).
 | `sandcastle resume-parked [--parent=N] [--only=<text>]` | Retry every parked item whose reason contains `<text>` |
 | `sandcastle resolve-conflict <item> [--parent=N]` | Retry one parked item. The gate re-runs and may resolve it with an agent. |
 | `sandcastle finish [--parent=N]` | Assert the run is complete and print its integration pull requests |
+| `sandcastle wait [--until=attention\|complete] [--parent=N] [--ignore=#,#] [--timeoutMs=N]` | Block (default 9 min, `GET /api/wait` allows up to 25) until a gated park needs a human (exit 10), every run settled (exit 0) or the timeout (exit 2). Prints `{event, items:[{number, parent, gate, question}]}`. |
 
 `--parent=N` may be left out while only one run exists or only one parent is live.
 

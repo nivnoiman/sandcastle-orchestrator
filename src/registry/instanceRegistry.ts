@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { OperatorError } from "../engine/operatorError.js";
-import { processIsAlive } from "../real/lock.js";
+import { currentBootTime, holderIsAlive, processIsAlive } from "../real/lock.js";
 
 export type InstanceMode = "dry" | "real";
 
@@ -16,6 +16,8 @@ export interface RegistryEntry {
   port: number | null;
   mode: InstanceMode | null;
   startedAt: string | null;
+  /** The machine boot the Project Server registered in; an entry from an earlier boot is stale. */
+  bootTime?: string | null;
 }
 
 export interface RunningEntry extends RegistryEntry {
@@ -38,6 +40,7 @@ export interface InstanceRegistryOptions {
   registryDir?: string;
   isAlive?: (pid: number) => boolean;
   now?: () => Date;
+  bootTime?: () => string;
 }
 
 export interface InstanceRegistry {
@@ -83,12 +86,13 @@ function isEntry(value: unknown): value is RegistryEntry {
     nullableNumber(entry["pid"]) &&
     nullableNumber(entry["port"]) &&
     (entry["mode"] === null || entry["mode"] === "dry" || entry["mode"] === "real") &&
-    (entry["startedAt"] === null || typeof entry["startedAt"] === "string")
+    (entry["startedAt"] === null || typeof entry["startedAt"] === "string") &&
+    (entry["bootTime"] === undefined || entry["bootTime"] === null || typeof entry["bootTime"] === "string")
   );
 }
 
 function stopped(entry: RegistryEntry): RegistryEntry {
-  return { ...entry, pid: null, port: null, mode: null, startedAt: null };
+  return { ...entry, pid: null, port: null, mode: null, startedAt: null, bootTime: null };
 }
 
 export function createInstanceRegistry(options: InstanceRegistryOptions = {}): InstanceRegistry {
@@ -96,6 +100,7 @@ export function createInstanceRegistry(options: InstanceRegistryOptions = {}): I
   const file = join(dir, REGISTRY_FILE);
   const isAlive = options.isAlive ?? processIsAlive;
   const now = options.now ?? (() => new Date());
+  const bootTime = options.bootTime ?? currentBootTime;
 
   function read(): RegistryEntry[] {
     let text: string;
@@ -122,11 +127,12 @@ export function createInstanceRegistry(options: InstanceRegistryOptions = {}): I
     renameSync(temp, file);
   }
 
-  /** Marks entries whose pid died as stopped, persisting only if something changed. */
+  /** Marks entries whose pid died, or that registered before a reboot, as stopped; persists only if something changed. */
   function load(): RegistryEntry[] {
     let changed = false;
+    const boot = bootTime();
     const cleaned = read().map((entry) => {
-      if (!isRunning(entry) || isAlive(entry.pid)) return entry;
+      if (!isRunning(entry) || holderIsAlive(entry, isAlive, boot)) return entry;
       changed = true;
       return stopped(entry);
     });
@@ -157,6 +163,7 @@ export function createInstanceRegistry(options: InstanceRegistryOptions = {}): I
         port: registration.port,
         mode: registration.mode,
         startedAt: now().toISOString(),
+        bootTime: bootTime(),
       };
       write([...entries.filter((candidate) => candidate.id !== id), entry]);
       return entry;

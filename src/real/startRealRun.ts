@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { UiSink } from "../engine/adapters.js";
 import { Engine } from "../engine/engine.js";
+import { HOUR_MS } from "../engine/spike.js";
 import { createRunReader, ensureLocalRemote, localIssueStore } from "../tracker/index.js";
 import type { RunModel } from "../model/runModel.js";
 import { activeProject, integrationBase, type ProjectConfig } from "../project/projectConfig.js";
@@ -83,6 +84,7 @@ export async function startParentRun(host: ControlPlaneHost, options: ParentRunO
   const { plane } = lease;
   const { runner, fs, layout, verifyMutex } = plane;
   const config = withProjectAtRunStart(plane.config, activeProject());
+  lease.track(config);
   let engineRef: Engine | undefined;
   const slots = plane.broker.slotsFor({ refill: () => engineRef?.refill() });
 
@@ -119,6 +121,8 @@ export async function startParentRun(host: ControlPlaneHost, options: ParentRunO
       stages: config.stages,
       slots,
       hold: plane.hold,
+      recovery: activeProject().selfHealing.recovery,
+      spikeDefaultAfterMs: hoursToMs(activeProject().selfHealing.spikeDefaultAfterHours),
     });
     engineRef = engine;
     bundle.attach(engine);
@@ -132,6 +136,7 @@ export async function startParentRun(host: ControlPlaneHost, options: ParentRunO
       stageLabels: (itemNumber) => bundle.gh.stageLabels(itemNumber),
       remoteRefExists: (repo, branch) => bundle.git.remoteRefExists(repo, branch),
       findPullRequest: (repo, branch, baseBranch) => bundle.gh.findPullRequest(repo, branch, baseBranch),
+      issueComments: (itemNumber) => bundle.gh.issueComments(itemNumber),
       warn: bundle.adapters.ui.warn,
     });
     if (evidence.some((entry) => entry.stageLabels.length > 0 || entry.auditedStageIndex > 0)) {
@@ -330,4 +335,8 @@ export async function startParentRun(host: ControlPlaneHost, options: ParentRunO
     lease.release();
     throw cause;
   }
+}
+
+function hoursToMs(hours: number | undefined): number | undefined {
+  return hours === undefined ? undefined : hours * HOUR_MS;
 }

@@ -184,10 +184,10 @@ describe("container composition", () => {
     expect(containerEnv(testConfig({ jestWorkers: "50%" }), CONTAINER_GIT_DIR)["JEST_MAX_WORKERS"]).toBe("50%");
   });
 
-  it("keeps long commands in the foreground: Bash timeout spans the idle budget, background tasks off", () => {
-    const env = containerEnv(testConfig({ idleTimeoutSeconds: 900 }), CONTAINER_GIT_DIR);
-    expect(env["BASH_DEFAULT_TIMEOUT_MS"]).toBe("900000");
-    expect(env["BASH_MAX_TIMEOUT_MS"]).toBe("900000");
+  it("keeps long commands in the foreground: Bash timeout is the tool timeout, not the idle budget, background tasks off", () => {
+    const env = containerEnv(testConfig({ idleTimeoutSeconds: 900, toolTimeoutSeconds: 3600 }), CONTAINER_GIT_DIR);
+    expect(env["BASH_DEFAULT_TIMEOUT_MS"]).toBe("3600000");
+    expect(env["BASH_MAX_TIMEOUT_MS"]).toBe("3600000");
     expect(env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"]).toBe("1");
   });
 
@@ -235,6 +235,12 @@ describe("container composition", () => {
   it("fails the hydrate when the trimmed copy did not deliver the fresh-eyes skills", () => {
     const command = hydrateHomeCommand();
     for (const skill of REQUIRED_SKILLS) expect(command).toContain(`test -f ${containerSkillPath(skill)}`);
+  });
+
+  it("drops the hydrated host login when a token or api key is in the env, so a stale refresh token cannot win", () => {
+    const command = hydrateHomeCommand();
+    expect(command).toContain('[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ] || rm -f /home/agent/.claude/.credentials.json');
+    expect(command.indexOf("rm -f /home/agent/.claude/.credentials.json")).toBeGreaterThan(command.indexOf("tar -C /home/agent/.claude-host"));
   });
 
   it("matches the host's line endings so a Windows checkout is not spuriously dirty in the container", () => {
@@ -474,6 +480,7 @@ describe("develop stage", () => {
       sandbox.spawnStage(SPAWN);
       const result = await completion;
       expect(result.outcome).toBe("failure");
+      expect(result.failureKind).toBe("empty-stage");
       expect(result).not.toHaveProperty("endedWithoutCommitsOrEvidence");
       const runs = runner.findAll(/claude -p/);
       expect(runs).toHaveLength(3);
@@ -501,7 +508,9 @@ describe("develop stage", () => {
       const { runner, sandbox, completion } = harness({ commits: 0, config: { emptyStageRetries: 2 } });
       runner.fail(/npm ci/, new CommandFailure("docker", ["exec"], 1, "", "npm ci exploded"));
       sandbox.spawnStage(SPAWN);
-      expect((await completion).outcome).toBe("failure");
+      const result = await completion;
+      expect(result.outcome).toBe("failure");
+      expect(result.failureKind).toBeUndefined();
       expect(runner.findAll(/claude -p/)).toHaveLength(0);
     });
 
@@ -687,7 +696,7 @@ describe("review and simplify settlement", () => {
       "## What changed\n\n<!-- sandcastle:review -->\n## Review\n\nUNFIXABLE: the fix needs a schema migration",
     );
     sandbox.spawnStage(REVIEW);
-    expect((await completion).outcome).toBe("failure");
+    expect(await completion).toMatchObject({ outcome: "failure", failureKind: "unfixable" });
     expect(gh.appended).toEqual([]);
     expect(warnings.join()).toMatch(/unfixable in place .*: the fix needs a schema migration/);
   });
@@ -781,6 +790,42 @@ describe("the gate conflict resolve pass", () => {
   });
 });
 
+describe("Doctor run", () => {
+  const DOCTOR = {
+    itemNumber: 17,
+    stage: "develop",
+    repo: "api" as const,
+    branch: BRANCH,
+    integrationBranch: INTEGRATION,
+    failureKind: "empty-stage" as const,
+    reason: "develop stage failed",
+    detail: "no commits landed",
+    round: 1,
+    attempts: 0,
+  };
+  const answer = (text: string) => JSON.stringify({ type: "result", is_error: false, result: text });
+
+  it("runs claude opus on a throwaway copy of the branch and reports its verdict", async () => {
+    const { runner, sandbox, completion } = harness({ commits: 1 });
+    runner.respond(/claude -p/, answer('Backgrounded tests.\n```json\n{"risk":"low","why":"tests backgrounded","action":"retry"}\n```'));
+    sandbox.spawnDoctor(DOCTOR);
+    const result = await completion;
+
+    expect(result).toMatchObject({ itemNumber: 17, stage: "develop", outcome: "success", verdict: { action: "retry", risk: "low" } });
+    const agent = runner.find(/claude -p/);
+    expect(agent?.line).toContain("--model opus");
+    expect(agent?.input).toContain("sandcastle Doctor");
+    expect(runner.lines.some((line) => line.includes(copyWorkspaceCommand()))).toBe(true);
+  });
+
+  it("fails the Doctor completion when its answer carries no verdict", async () => {
+    const { runner, sandbox, completion } = harness({ commits: 1 });
+    runner.respond(/claude -p/, answer("I am not sure."));
+    sandbox.spawnDoctor(DOCTOR);
+    expect(await completion).toMatchObject({ outcome: "failure", detail: expect.stringMatching(/no ```json verdict fence/) });
+  });
+});
+
 describe("salvage pass", () => {
   it("runs a constrained second pass when the agent idles out with commits on the branch", async () => {
     vi.useFakeTimers();
@@ -792,7 +837,56 @@ describe("salvage pass", () => {
     const agentRuns = runner.findAll(/claude -p/);
     expect(agentRuns).toHaveLength(2);
     expect(agentRuns[1]?.input).toContain("Salvage pass");
-    expect(warnings.join()).toMatch(/constrained salvage pass in a fresh container \(300s idle budget\)/);
+    expect(warnings.join()).toMatch(/constrained salvage pass in a fresh container \(600s idle budget\)/);
+  });
+
+  it("commits what the idle-timed-out agent left uncommitted on the host before deciding to salvage", async () => {
+    vi.useFakeTimers();
+    const { runner, sandbox, completion, warnings } = harness({ commits: 3 });
+    runner.respond("status --porcelain --untracked-files=all", " M src/a.ts\n?? src/b.test.ts\n?? .env\n");
+    runner.hold(/claude -p/, 1);
+    sandbox.spawnStage(SPAWN);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect((await completion).outcome).toBe("success");
+
+    expect(runner.find("git add --all")?.args).toEqual(["add", "--all", "--", ".", ":(exclude).env"]);
+    expect(runner.find("git commit --no-verify")?.args.at(-1)).toBe("feat: uncommitted work left when the develop agent idle-timed out");
+    expect(runner.find("git commit --no-verify")?.env).toMatchObject({ GIT_AUTHOR_NAME: "sandcastle agent", GIT_COMMITTER_NAME: "sandcastle agent" });
+    const agentLines = runner.lines.flatMap((line, index) => (line.includes("claude -p") ? [index] : []));
+    const committedAt = runner.lines.findIndex((line) => line.startsWith("git commit --no-verify"));
+    expect(committedAt).toBeGreaterThan(agentLines[0] ?? Number.POSITIVE_INFINITY);
+    expect(agentLines[1]).toBeGreaterThan(committedAt);
+    expect(warnings.join()).toMatch(/committed 2 uncommitted file\(s\) the idle-timed-out agent left/);
+  });
+
+  it("waits out a native-module download failure in the salvage bootstrap instead of failing the stage", async () => {
+    vi.useFakeTimers();
+    const { runner, sandbox, completion } = harness({ commits: 3 });
+    runner.hold(/claude -p/, 1);
+    runner.respond("npm ci", "", 1);
+    runner.fail(
+      "npm ci",
+      new CommandFailure(
+        "docker",
+        ["exec"],
+        127,
+        "",
+        "prebuild-install warn install No prebuilt binaries found (target=4 runtime=napi arch=x64 libc= platform=linux)\nbash: etc/install-zstd.sh: No such file or directory\nnpm error code 127",
+      ),
+    );
+    sandbox.spawnStage(SPAWN);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(await completion).toMatchObject({ outcome: "waiting", waitReason: "transient" });
+  });
+
+  it("commits nothing on the host when the idle-timed-out agent left a clean worktree", async () => {
+    vi.useFakeTimers();
+    const { runner, sandbox, completion } = harness({ commits: 3 });
+    runner.hold(/claude -p/, 1);
+    sandbox.spawnStage(SPAWN);
+    await vi.advanceTimersByTimeAsync(600_000);
+    await completion;
+    expect(runner.find("git commit --no-verify")).toBeUndefined();
   });
 
   it("tears the timed-out container down before the salvage agent touches the same worktree", async () => {
@@ -837,7 +931,7 @@ describe("salvage pass", () => {
     runner.hold(/claude -p/, 1);
     sandbox.spawnStage(SPAWN);
     await vi.advanceTimersByTimeAsync(600_000);
-    expect((await completion).outcome).toBe("failure");
+    expect(await completion).toMatchObject({ outcome: "failure", failureKind: "idle-timeout" });
     expect(runner.findAll(/claude -p/)).toHaveLength(1);
     expect(warnings.join()).toMatch(/0 commits — nothing to salvage/);
   });
@@ -898,7 +992,7 @@ describe("salvage pass", () => {
     sandbox.spawnStage(SPAWN);
     await vi.advanceTimersByTimeAsync(600_000);
     await vi.advanceTimersByTimeAsync(600_000);
-    expect((await completion).outcome).toBe("failure");
+    expect(await completion).toMatchObject({ outcome: "failure", failureKind: "salvage-failed" });
     expect(runner.findAll(/claude -p/)).toHaveLength(2);
     expect(warnings.join()).toMatch(/salvage pass also failed/);
   });
@@ -1047,6 +1141,25 @@ describe("verify gate", () => {
     runner.fail(/tsc -p tsconfig.ci.json/, new CommandFailure("docker", ["exec"], 1, "FAIL tests/a.test.ts\n  ECONNREFUSED 127.0.0.1:6379", ""));
     sandbox.runChecks(VERIFY);
     expect((await completion).outcome).toBe("failure");
+  });
+
+  it("retries a red check that matches the repo's flake signature instead of reworking it", async () => {
+    const { runner, sandbox, completion, warnings } = harness({ commits: 1, config: { flakeSignatures: { api: ["Exceeded timeout of \\d+ ms"] } } });
+    runner.fail(/tsc -p tsconfig.ci.json/, new CommandFailure("docker", ["exec"], 1, "FAIL tests/a.test.ts\n  Exceeded timeout of 5000 ms for a test", ""));
+    sandbox.runChecks(VERIFY);
+    const result = await completion;
+    expect(result).toMatchObject({ outcome: "failure", failureKind: "flake" });
+    expect(result.rework?.source).toBe("verify");
+    expect(warnings.join()).toMatch(/known flake \(Exceeded timeout of 5000 ms\)/);
+  });
+
+  it("reworks a red check that matches only another repo's flake signature", async () => {
+    const { runner, sandbox, completion } = harness({ commits: 1, config: { flakeSignatures: { web: ["Exceeded timeout"] } } });
+    runner.fail(/tsc -p tsconfig.ci.json/, new CommandFailure("docker", ["exec"], 1, "Exceeded timeout of 5000 ms", ""));
+    sandbox.runChecks(VERIFY);
+    const result = await completion;
+    expect(result.failureKind).toBeUndefined();
+    expect(result.rework?.source).toBe("verify");
   });
 });
 

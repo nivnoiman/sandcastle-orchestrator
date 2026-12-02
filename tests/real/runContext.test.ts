@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadMemories } from "../../src/real/memories.js";
-import { acquireLock, lockPath } from "../../src/real/lock.js";
+import { acquireLock, currentBootTime, lockPath, sameBoot } from "../../src/real/lock.js";
 import { RunContext } from "../../src/real/runContext.js";
 import { fsWith, HOME, testLayout, testRunModel, testWorkItem } from "./support.js";
 
@@ -94,19 +94,21 @@ describe("loadMemories", () => {
 });
 
 describe("acquireLock", () => {
+  const BOOT = "2026-08-14T08:00:00.000Z";
   const deps = (files: Record<string, string>, alive: boolean) => ({
     fs: fsWith(files),
     layout: testLayout(),
     pid: 4242,
     isAlive: () => alive,
     now: () => new Date("2026-08-14T12:00:00.000Z"),
+    bootTime: BOOT,
   });
 
   it("writes the holder when no orchestrator is running", () => {
     const built = deps({}, false);
     const path = acquireLock(built);
     expect(path).toBe(lockPath(testLayout()));
-    expect(built.fs.readText(path)).toBe('{"pid":4242,"startedAt":"2026-08-14T12:00:00.000Z"}');
+    expect(built.fs.readText(path)).toBe(`{"pid":4242,"startedAt":"2026-08-14T12:00:00.000Z","bootTime":"${BOOT}"}`);
   });
 
   it("refuses to start beside a live orchestrator", () => {
@@ -118,5 +120,32 @@ describe("acquireLock", () => {
     const path = lockPath(testLayout());
     expect(() => acquireLock(deps({ [path]: '{"pid":7,"startedAt":"x"}' }, false))).not.toThrow();
     expect(() => acquireLock(deps({ [path]: "garbage" }, true))).not.toThrow();
+  });
+
+  it("takes over a lock from before a reboot even when its pid now belongs to a live process", () => {
+    const path = lockPath(testLayout());
+    const beforeReboot = '{"pid":7,"startedAt":"x","bootTime":"2026-08-13T22:00:00.000Z"}';
+    expect(() => acquireLock(deps({ [path]: beforeReboot }, true))).not.toThrow();
+    const ownPidBeforeReboot = '{"pid":4242,"startedAt":"x","bootTime":"2026-08-13T22:00:00.000Z"}';
+    expect(() => acquireLock(deps({ [path]: ownPidBeforeReboot }, true))).not.toThrow();
+  });
+
+  it("tolerates the minute jitter of the boot time it derives from uptime", () => {
+    const path = lockPath(testLayout());
+    const sameBoot = '{"pid":7,"startedAt":"x","bootTime":"2026-08-14T08:01:00.000Z"}';
+    expect(() => acquireLock(deps({ [path]: sameBoot }, true))).toThrow(/garbage-collect each other/);
+  });
+});
+
+describe("currentBootTime", () => {
+  it("rounds now minus uptime to the minute", () => {
+    expect(currentBootTime(Date.parse("2026-08-14T12:00:20.000Z"), 4 * 3600)).toBe("2026-08-14T08:00:00.000Z");
+    expect(currentBootTime(Date.parse("2026-08-14T12:00:40.000Z"), 4 * 3600)).toBe("2026-08-14T08:01:00.000Z");
+  });
+
+  it("calls two boot times the same boot within two minutes", () => {
+    expect(sameBoot("2026-08-14T08:00:00.000Z", "2026-08-14T08:02:00.000Z")).toBe(true);
+    expect(sameBoot("2026-08-14T08:00:00.000Z", "2026-08-14T08:03:00.000Z")).toBe(false);
+    expect(sameBoot(undefined, "2026-08-14T08:00:00.000Z")).toBe(true);
   });
 });

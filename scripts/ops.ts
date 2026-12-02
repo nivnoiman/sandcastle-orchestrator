@@ -10,10 +10,11 @@ import { loadOrchestratorConfig, resolveLayout } from "../src/real/env.js";
 import { TOOL_DIR } from "../src/real/paths.js";
 import { staleSkills } from "../src/skills/install.js";
 import { nodeFileSystem } from "../src/real/fileSystem.js";
-import { findItem, finishReport, launchPlan, parkedToRetry, queueReport, statusReport, waitingItems } from "../src/real/ops.js";
+import { capValue, findItem, finishReport, launchPlan, parkedToRetry, queueReport, statusReport, waitingItems } from "../src/real/ops.js";
 import { runPreflight, type PreflightReport } from "../src/real/preflight.js";
 import { resolveUiPort } from "../src/ui/server.js";
 import type { UiState } from "../src/ui/state.js";
+import { waitExitCode, WAIT_CLI_TIMEOUT_MS, type WaitEvent } from "../src/ui/waitEvent.js";
 import { messageOf } from "../src/messageOf.js";
 
 const USAGE = [
@@ -33,11 +34,13 @@ const USAGE = [
   "  status [--parent=N] [--items]      one run: phases, holds, waiting reasons, parks, its feed and the queue",
   "  status --summary                   queue, global slots and one line per run (also what status prints when it cannot pick one run)",
   "  queue                              queue settings, the queued parents and the runs on the control plane",
-  "  recheck-auth [--parent=N]          after the Operator re-logged in: probe the agent credentials now and lift the auth Hold if they work",
-  "  resume-parked [--parent=N] [--only=<text>]  retry every parked item whose reason contains <text> (default: all)",
+  "  recheck-auth [--parent=N]          re-read .env.orchestrator, then probe the agent credentials and lift the auth Hold if they work",
+  "  resume-parked [--parent=N] [--only=#N|<text>]  retry parked item #N, or every parked item whose reason contains <text> (default: all)",
   "  resolve-conflict <item> [--parent=N]        retry one parked item — the gate re-runs and may resolve it with an agent",
   "  logs <item> [stage] [--bytes=N]    tail the newest recorded attempt for that item",
   "  finish [--parent=N]                assert the run is complete and print its integration → base pull requests",
+  "  wait [--until=attention|complete] [--parent=N] [--ignore=#,#] [--timeoutMs=N]",
+  "                                     block until a gated park needs a human (exit 10), every run settled (exit 0), or timeout (exit 2)",
   "",
   "  --parent=N picks the run; it may be left out while only one run exists or only one parent is live",
   "  --config=path (default SANDCASTLE_CONFIG, else the nearest .sandcastle/config.json at or above the cwd),",
@@ -122,7 +125,7 @@ async function api<T>(path: string, init?: { method: "POST" | "PUT" | "DELETE"; 
     headers: init ? { "content-type": "application/json", "x-sandcastle": "1" } : {},
     body: init ? JSON.stringify(init.body ?? {}) : undefined,
   });
-  const text = await response.text();
+  const text = (await response.text()).trimStart();
   const payload: unknown = text.startsWith("{") || text.startsWith("[") ? JSON.parse(text) : text;
   if (!response.ok) {
     const message = typeof payload === "object" && payload !== null ? String((payload as { error?: string }).error) : text;
@@ -271,7 +274,7 @@ async function queueAction(path: string): Promise<void> {
 }
 
 async function cap(): Promise<void> {
-  const value = requiredNumber("cap");
+  const value = capValue(rest);
   const parent = parentFlag();
   if (parent === undefined) await api("/api/cap", { method: "POST", body: { value } });
   else await api(`/api/runs/${parent}/cap`, { method: "POST", body: { cap: value } });
@@ -300,16 +303,20 @@ async function queue(): Promise<void> {
 }
 
 async function recheckAuth(): Promise<void> {
+  const { result: secrets } = await api<{ result: { ghToken: boolean; agentAuth: string } }>("/api/secrets/reload", { method: "POST" });
   const state = await api<UiState>("/api/state");
   const held = state.runs.filter((run) => run.hold?.reason === "auth").map((run) => run.parent.number);
   const parent = parentFlag() ?? (held.length === 1 ? held[0] : undefined);
-  if (parent === undefined) {
-    die(held.length === 0 ? "no run is held on agent credentials - nothing to re-check" : `several runs are held on agent credentials (${held.map((n) => `#${n}`).join(", ")}) - pass --parent=N`);
+  if (parent === undefined && held.length === 0) {
+    print({ ok: true, secrets, note: "re-read .env.orchestrator; no run is held on agent credentials, so there is nothing to re-check" });
+    return;
   }
+  if (parent === undefined) die(`several runs are held on agent credentials (${held.map((n) => `#${n}`).join(", ")}) - pass --parent=N`, { secrets });
   const { result } = await api<{ result: { ok: boolean; error?: string } }>(`/api/runs/${parent}/auth/recheck`, { method: "POST" });
   print({
     ok: result.ok,
     parent,
+    secrets,
     ...(result.ok ? { note: "agent credentials work - the auth Hold is lifted and waiting items resume" } : { error: result.error, note: "still rejected - the hold stays; log in again (claude /login on this machine) and re-run recheck-auth" }),
   });
   if (!result.ok) process.exit(1);
@@ -373,6 +380,21 @@ async function logs(): Promise<void> {
   });
 }
 
+async function wait(): Promise<void> {
+  const query = new URLSearchParams({
+    until: flag("until") ?? "attention",
+    timeoutMs: String(flagNumber("timeoutMs", WAIT_CLI_TIMEOUT_MS)),
+  });
+  const parent = parentFlag();
+  if (parent !== undefined) query.set("parent", String(parent));
+  const ignore = flag("ignore");
+  if (ignore !== undefined) query.set("ignore", ignore.replace(/#/g, ""));
+  const result = await api<WaitEvent>(`/api/wait?${query.toString()}`);
+  const exitCode = waitExitCode(result.event);
+  print({ ok: true, ...result });
+  process.exit(exitCode);
+}
+
 async function finish(): Promise<void> {
   const report = finishReport(await api<UiState>("/api/state"), parentFlag());
   print(report);
@@ -398,6 +420,7 @@ const COMMANDS: Record<string, () => Promise<void>> = {
   "resolve-conflict": resolveConflict,
   logs,
   finish,
+  wait,
 };
 
 const chosen = command ? COMMANDS[command] : undefined;

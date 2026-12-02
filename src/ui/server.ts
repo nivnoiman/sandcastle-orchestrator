@@ -13,6 +13,8 @@ import { mountStagesRoutes, type StagesRouteDeps } from "./stagesRoutes.js";
 import { mountChangesRoutes } from "./changesRoutes.js";
 import { mountSummaryRoutes } from "./summaryRoutes.js";
 import type { ChangesSource } from "./changes/source.js";
+import type { UiState } from "./state.js";
+import { isWaitUntil, timeoutEvent, WAIT_TIMEOUT_MAX_MS, WAIT_UNTILS, waitEvent, type WaitEvent, type WaitQuery } from "./waitEvent.js";
 
 export const PAGE_FILE = join(import.meta.dirname, "page.html");
 
@@ -76,6 +78,39 @@ function routeParent(request: Request): number {
     throw new BadRequest(`parent must be a positive integer, got ${JSON.stringify(value)}`);
   }
   return requiredInteger(value, "parent");
+}
+
+/** Long polls send a space this often so the client's body timeout never fires; JSON ignores leading whitespace. */
+export const WAIT_HEARTBEAT_MS = 30_000;
+
+function queryText(request: Request, name: string): string | undefined {
+  const value = request.query[name];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw new BadRequest(`${name} must be given once`);
+  return value;
+}
+
+interface WaitRequest {
+  query: WaitQuery;
+  timeoutMs: number;
+}
+
+function waitRequest(request: Request): WaitRequest {
+  const until = queryText(request, "until") ?? "attention";
+  if (!isWaitUntil(until)) throw new BadRequest(`until must be one of ${WAIT_UNTILS.join(", ")}, got ${JSON.stringify(until)}`);
+  const timeoutMs = optionalInteger(queryText(request, "timeoutMs"), "timeoutMs") ?? WAIT_TIMEOUT_MAX_MS;
+  if (timeoutMs > WAIT_TIMEOUT_MAX_MS) throw new BadRequest(`timeoutMs must be at most ${WAIT_TIMEOUT_MAX_MS}, got ${timeoutMs}`);
+  const ignoreText = queryText(request, "ignore") ?? "";
+  const ignoreParts = ignoreText.split(",").map((part) => part.trim()).filter((part) => part !== "");
+  const ignore = new Set(ignoreParts.map((part) => requiredInteger(part, "ignore")));
+  return { query: { until, parent: optionalInteger(queryText(request, "parent"), "parent"), ignore }, timeoutMs };
+}
+
+function requireKnownParent(state: UiState, starting: readonly number[], parent: number | undefined): void {
+  if (parent === undefined) return;
+  const known = [...state.runs.map((run) => run.parent.number), ...state.queue, ...starting];
+  if (known.includes(parent)) return;
+  throw new BadRequest(`#${parent} is not a run or queued on this control plane`);
 }
 
 function send(response: Response, run: () => unknown): void {
@@ -182,6 +217,48 @@ export function createUiApp(controller: UiController, instance?: InstanceInfo, p
       unsubscribe();
       response.end();
     });
+  });
+
+  app.get("/api/wait", (request, response) => {
+    let wait: WaitRequest;
+    const current = controller.state();
+    const starting = controller.startingParents();
+    try {
+      wait = waitRequest(request);
+      requireKnownParent(current, starting, wait.query.parent);
+    } catch (cause) {
+      fail(response, cause);
+      return;
+    }
+    const { query, timeoutMs } = wait;
+    const now = waitEvent(current, query, starting);
+    if (now) {
+      response.json(now);
+      return;
+    }
+    response.status(200).type("application/json");
+    response.flushHeaders();
+    let settled = false;
+    const stop = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(heartbeat);
+      unsubscribe();
+    };
+    const finish = (event: WaitEvent): void => {
+      if (settled) return;
+      stop();
+      response.end(JSON.stringify(event));
+    };
+    const unsubscribe = controller.subscribe((event) => {
+      if (event.kind !== "state") return;
+      const woke = waitEvent(event.state, query, controller.startingParents());
+      if (woke) finish(woke);
+    });
+    const timer = setTimeout(() => finish(timeoutEvent(controller.state(), query.parent)), timeoutMs);
+    const heartbeat = setInterval(() => response.write(" "), WAIT_HEARTBEAT_MS);
+    response.on("close", stop);
   });
 
   app.post("/api/run", (request, response) => {
@@ -295,6 +372,23 @@ export function createUiApp(controller: UiController, instance?: InstanceInfo, p
       (result) => response.json({ ok: true, result }),
       (cause: unknown) => fail(response, cause),
     );
+  });
+
+  app.get("/api/runs/:parent/recovery", (request, response) => {
+    send(response, () => controller.recovery(routeParent(request)));
+  });
+
+  app.post("/api/recovery", (request, response) => {
+    send(response, () => {
+      const enabled = bodyField(request, "enabled");
+      if (typeof enabled !== "boolean") throw new BadRequest(`enabled must be true or false, got ${JSON.stringify(enabled)}`);
+      controller.setRecoveryEnabled(enabled);
+      return { enabled };
+    });
+  });
+
+  app.post("/api/secrets/reload", (_request, response) => {
+    send(response, () => controller.reloadSecrets());
   });
 
   app.post("/api/reset", (request, response) => {

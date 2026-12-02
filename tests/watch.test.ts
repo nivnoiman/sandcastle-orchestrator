@@ -184,6 +184,21 @@ describe("park and resume", () => {
     expect(since(adapters.log, marker)).toEqual([]);
   });
 
+  it("adopts the edits a human made to a parked item instead of keeping the stale body", () => {
+    const { adapters, engine, complete } = harness(testModel([testItem(70, "api"), testItem(71, "api")]), 2);
+    engine.start();
+    complete(70, "develop");
+    complete(71, "develop", "failure");
+    const edited = { ...testItem(71, "api", [], "held"), title: "slice 71 clarified", body: "fixed brief" };
+    engine.applySnapshot(testModel([testItem(70, "api"), edited]));
+    expect(adapters.warnings).toEqual([]);
+    expect(engine.view().find((view) => view.number === 71)?.title).toBe("slice 71 clarified");
+    const marker = adapters.log.length;
+    engine.applySnapshot(testModel([testItem(70, "api"), { ...edited, admission: "queued" }]));
+    expect(adapters.warnings).toEqual([]);
+    expect(since(adapters.log, marker)).toContain("spawn develop #71 [api] feat/71-slice-71");
+  });
+
   it("treats a parked item closed by hand as done and unblocks its dependents", () => {
     const { adapters, engine, complete } = harness(testModel([testItem(71, "api"), testItem(72, "web", [71])]));
     engine.start();

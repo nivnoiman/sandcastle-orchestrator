@@ -12,8 +12,10 @@ import { dryRunSession } from "../../src/ui/sessions.js";
 import { AttemptLogStore } from "../../src/real/attemptLog.js";
 import { MemoryFileSystem } from "../../src/real/fileSystem.js";
 import { testLayout } from "../real/support.js";
+import type { SecretsReload } from "../../src/real/env.js";
 import { ITEM_PHASES, phaseCounts, UI_STAGE_CHAIN, type UiState } from "../../src/ui/state.js";
 import { snapshot } from "../fixtures.js";
+import { waitEvent } from "../../src/ui/waitEvent.js";
 
 const PARENTS = [{ number: 16, title: "demo: toy feature", subIssues: 3, completedSubIssues: 0 }];
 
@@ -24,6 +26,7 @@ interface BootOptions {
   preselectedParent?: number;
   reset?: ResetOps;
   attempts?: AttemptReader;
+  reloadSecrets?: () => SecretsReload;
 }
 
 export function testResetPlan(): ResetPlan {
@@ -126,6 +129,7 @@ async function boot(options: BootOptions = {}): Promise<Booted> {
       ...(options.attempts ? { attempts: options.attempts } : {}),
     }),
     reset: options.reset,
+    ...(options.reloadSecrets ? { reloadSecrets: options.reloadSecrets } : {}),
     now: () => new Date("2026-08-15T09:00:00.000Z"),
   });
   const server = await startUiServer(controller, 0);
@@ -190,6 +194,36 @@ async function bootRunning(cap = 2): Promise<Booted> {
 afterEach(async () => {
   await booted?.server.close();
   booted = undefined;
+});
+
+describe("secrets reload", () => {
+  it("re-reads .env.orchestrator and answers with the auth mode, never the token", async () => {
+    const { post, state } = await boot({ reloadSecrets: () => ({ ghToken: true, agentAuth: "token" }) });
+    const reloaded = await post("/api/secrets/reload");
+    expect(reloaded).toEqual({ status: 200, body: { ok: true, result: { ghToken: true, agentAuth: "token" } } });
+    expect((await state()).feed.at(-1)?.message).toContain("agent auth: token");
+  });
+
+  it("refuses where no real control plane holds secrets", async () => {
+    const { post } = await boot();
+    expect((await post("/api/secrets/reload")).status).toBe(409);
+  });
+});
+
+describe("self-healing endpoints", () => {
+  it("reports a run's recovery ledger and budget", async () => {
+    const { get } = await bootRunning();
+    const recovery = await get("/api/runs/16/recovery");
+    expect(recovery.status).toBe(200);
+    expect(recovery.body).toMatchObject({ ok: true, result: { ledger: [], budgetLeft: expect.any(Number) } });
+  });
+
+  it("flips the kill switch for every run and refuses anything but a boolean", async () => {
+    const { post, state } = await bootRunning();
+    expect(await post("/api/recovery", { enabled: false })).toEqual({ status: 200, body: { ok: true, result: { enabled: false } } });
+    expect((await state()).feed.map((entry) => entry.message).join("\n")).toMatch(/self-healing turned off/);
+    expect((await post("/api/recovery", { enabled: "no" })).status).toBe(400);
+  });
 });
 
 describe("reset from the control plane", () => {
@@ -756,5 +790,52 @@ describe("per-run commands over http", () => {
     expect((await post("/api/runs/abc/stop")).status).toBe(400);
     expect((await post("/api/runs/16/cap", { cap: 0 })).status).toBe(400);
     expect((await post("/api/runs/99/pause")).status).toBe(409);
+  });
+});
+
+describe("waiting for attention over http", () => {
+  it("rejects a bad until or a timeout past the cap", async () => {
+    const { get } = await boot();
+    expect((await get("/api/wait?until=forever")).status).toBe(400);
+    expect((await get("/api/wait?timeoutMs=1500001")).status).toBe(400);
+    expect((await get("/api/wait?parent=99")).status).toBe(400);
+  });
+
+  it("answers complete at once when nothing is in flight", async () => {
+    const { get } = await boot();
+    expect(await get("/api/wait?until=complete")).toEqual({ status: 200, body: { event: "complete", items: [] } });
+  });
+
+  it("times out while a run is busy, and wakes when the run settles", async () => {
+    const { get, post, advance } = await bootRunning();
+    expect(await get("/api/wait?timeoutMs=50")).toEqual({ status: 200, body: { event: "timeout", items: [] } });
+    const waiting = get("/api/wait?until=complete&timeoutMs=5000");
+    await post("/api/runs/16/stop");
+    for (let step = 0; step < 20; step += 1) advance(1000);
+    expect(await waiting).toEqual({ status: 200, body: { event: "complete", items: [] } });
+  });
+
+  it("wakes for a gated park unless the caller already knows it", async () => {
+    const { state } = await bootRunning();
+    const current = await state();
+    const run = current.runs[0]!;
+    const parked = { ...run.items[0]!, phase: "parked" as const, gate: "decision" as const, parkReason: "which store?" };
+    const gated = { ...current, runs: [{ ...run, items: [parked, ...run.items.slice(1)] }] };
+    const query = { until: "attention" as const, parent: undefined, ignore: new Set<number>() };
+    expect(waitEvent(gated, query, [])).toEqual({ event: "gate", items: [{ number: parked.number, parent: 16, gate: "decision", question: "which store?" }] });
+    expect(waitEvent(gated, { ...query, ignore: new Set([parked.number]) }, [])).toBeUndefined();
+    expect(waitEvent(gated, { ...query, until: "complete" }, [])).toBeUndefined();
+  });
+
+  it("is not complete while Feature Verify or polish still runs, or while a queued run is opening", async () => {
+    const { state } = await bootRunning();
+    const current = await state();
+    const run = current.runs[0]!;
+    const query = { until: "complete" as const, parent: undefined, ignore: new Set<number>() };
+    const verifying = { ...current, queue: [], runs: [{ ...run, complete: true, settled: false }] };
+    expect(waitEvent(verifying, query, [])).toBeUndefined();
+    const settled = { ...verifying, runs: [{ ...run, complete: true, settled: true }] };
+    expect(waitEvent(settled, query, [17])).toBeUndefined();
+    expect(waitEvent(settled, query, [])).toEqual({ event: "complete", items: [] });
   });
 });

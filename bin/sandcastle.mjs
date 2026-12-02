@@ -19,6 +19,8 @@ const SCRIPTS = {
   dashboard: "src/cli/dashboard.ts",
   start: "src/cli/run.ts",
   reset: "src/cli/reset.ts",
+  service: "src/cli/service.ts",
+  "resume-all": "src/cli/resumeAll.ts",
   smoke: "scripts/smoke.ts",
   "sync-claude": "scripts/syncClaude.ts",
 };
@@ -41,6 +43,7 @@ const OPS_COMMANDS = new Set([
   "resolve-conflict",
   "logs",
   "finish",
+  "wait",
 ]);
 
 const USAGE = `usage: sandcastle <command> [args] [--config=<project root | .sandcastle/config.json>]
@@ -58,12 +61,15 @@ project
   skills update-vendor [--ref=<ref>]   re-fetch the vendored mattpocock/skills, rewrite SOURCE
   smoke [repo]                         non-billed container + git plumbing check
   sync-claude <source ~/.claude>       copy skills, memories and credentials into the agent home
+  service install|uninstall            Windows logon task that runs resume-all
+  resume-all                           start Docker Desktop if down, relaunch runs that were in flight (resumeOnBoot)
 
 operating a run (JSON out; also: sandcastle ops <command>)
   launch <parent>... [--cap=N] [--parallel=N | --sequential] [--global-cap=N]
   enqueue | dequeue | queue-mode | queue-resume | queue-clear | queue
   cap <N> | pause | resume | stop <parent> | status | recheck-auth | resume-parked | resolve-conflict <item>
   logs <item> [stage] | finish
+  wait [--until=attention|complete] [--ignore=#,#]  exit 10 on a human gate, 0 when every run settled, 2 on timeout
 
 The project is --config, else SANDCASTLE_CONFIG, else the nearest .sandcastle/config.json at or above the cwd
 (init ignores --config: it always targets the cwd). Inside a project, run any command without arguments for its own usage.`;

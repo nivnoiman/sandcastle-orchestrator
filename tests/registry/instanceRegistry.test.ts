@@ -7,11 +7,13 @@ import { createInstanceRegistry, projectId } from "../../src/registry/index.js";
 let registryDir: string;
 let alive: Set<number>;
 
-const registry = () => createInstanceRegistry({ registryDir, isAlive: (pid) => alive.has(pid) });
+let bootTime: string;
+const registry = () => createInstanceRegistry({ registryDir, isAlive: (pid) => alive.has(pid), bootTime: () => bootTime });
 
 beforeEach(() => {
   registryDir = mkdtempSync(join(tmpdir(), "sc-registry-"));
   alive = new Set([100, 200]);
+  bootTime = "2026-08-14T08:00:00.000Z";
 });
 afterEach(() => rmSync(registryDir, { recursive: true, force: true }));
 
@@ -44,6 +46,14 @@ describe("instance registry", () => {
     expect(reg.running()).toHaveLength(0);
     expect(reg.list()).toHaveLength(1);
     expect(JSON.parse(readFileSync(reg.file, "utf8"))[0].pid).toBeNull();
+  });
+
+  it("records the boot it registered in, and treats an entry from before a reboot as stopped though its pid is alive", () => {
+    registry().register({ dir: "/work/a", pid: 100, port: 7777, mode: "real" });
+    expect(JSON.parse(readFileSync(registry().file, "utf8"))[0].bootTime).toBe("2026-08-14T08:00:00.000Z");
+    bootTime = "2026-08-15T07:00:00.000Z";
+    expect(registry().running()).toHaveLength(0);
+    expect(() => registry().register({ dir: "/work/a", pid: 200, port: 7778, mode: "real" })).not.toThrow();
   });
 
   it("allows one entry per Project: live holder blocks, dead holder is replaced", () => {

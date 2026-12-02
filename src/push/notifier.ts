@@ -53,6 +53,10 @@ function payloadOf(entry: AttentionEntry): PushPayload {
   };
 }
 
+function isUngatedParkNotWorthPushing(entry: AttentionEntry): boolean {
+  return entry.kind === "parked" && entry.park?.gate === undefined;
+}
+
 function statusOf(cause: unknown): number | undefined {
   if (typeof cause !== "object" || cause === null || !("statusCode" in cause)) return undefined;
   return Number((cause as { statusCode: unknown }).statusCode);
@@ -90,7 +94,7 @@ export class AttentionPusher {
     const previous = this.seen;
     this.seen = new Set(entries.map((entry) => entry.key));
     if (previous === undefined) return Promise.resolve();
-    return this.deliver(entries.filter((entry) => !previous.has(entry.key) && !this.isHeld(entry)));
+    return this.deliver(entries.filter((entry) => !previous.has(entry.key) && !this.isHeld(entry) && !isUngatedParkNotWorthPushing(entry)));
   }
 
   private isHeld(entry: AttentionEntry): boolean {

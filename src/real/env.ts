@@ -61,6 +61,10 @@ export interface OrchestratorConfig {
   emptyStageRetries: number;
   verify: VerifyStrategy;
   verifyServices: Record<TargetRepo, VerifyService>;
+  toolTimeoutSeconds: number;
+  stageWallClockSeconds: number;
+  /** Per repo: regex sources marking a red check a flake (config.json `flakeSignatures`). */
+  flakeSignatures: Record<string, string[]>;
 }
 
 const LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/;
@@ -264,7 +268,48 @@ export function loadOrchestratorConfig(
     emptyStageRetries: reworkLimit(values, "SANDCASTLE_EMPTY_RETRY_LIMIT", EMPTY_STAGE_RETRIES_DEFAULT),
     verify: project.verify,
     verifyServices: verifyServices(values, project.verify),
+    toolTimeoutSeconds: project.selfHealing.toolTimeoutSeconds,
+    stageWallClockSeconds: project.selfHealing.stageWallClockSeconds,
+    flakeSignatures: project.selfHealing.flakeSignatures,
   };
+}
+
+/** Claude Code's Bash tool runs long commands in the foreground for up to the tool timeout; background tasks stay off. */
+export function foregroundOnlyBashEnv(toolTimeoutSeconds: number): Record<string, string> {
+  const timeoutMs = String(toolTimeoutSeconds * 1000);
+  return {
+    BASH_DEFAULT_TIMEOUT_MS: timeoutMs,
+    BASH_MAX_TIMEOUT_MS: timeoutMs,
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+  };
+}
+
+export type AgentAuthMode = "token" | "api-key" | "host-login";
+
+/** Copies the credentials of a freshly read config onto a live one; containers started afterwards use them. */
+export function copySecrets(from: OrchestratorConfig, into: OrchestratorConfig): void {
+  into.ghToken = from.ghToken;
+  into.anthropicApiKey = from.anthropicApiKey;
+  into.claudeOauthToken = from.claudeOauthToken;
+  into.codexApiKey = from.codexApiKey;
+  into.cursorApiKey = from.cursorApiKey;
+}
+
+export interface SecretsReload {
+  /** Whether GH_TOKEN is set; the token itself never leaves the process. */
+  ghToken: boolean;
+  agentAuth: AgentAuthMode;
+}
+
+export function secretsSummary(config: OrchestratorConfig): SecretsReload {
+  return { ghToken: config.ghToken.length > 0, agentAuth: agentAuthMode(config) };
+}
+
+/** Which Claude credential the agents run on: the env token wins over the api key, the mounted host login is the fallback. */
+export function agentAuthMode(config: Pick<OrchestratorConfig, "anthropicApiKey" | "claudeOauthToken">): AgentAuthMode {
+  if (config.claudeOauthToken) return "token";
+  if (config.anthropicApiKey) return "api-key";
+  return "host-login";
 }
 
 /** Claude Code credentials beyond the mounted ~/.claude login: an API key, a `claude setup-token` OAuth token, or both. */

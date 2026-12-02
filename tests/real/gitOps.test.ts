@@ -12,6 +12,7 @@ import {
   RealGitOps,
   removeWorktreeTree,
   unmergedPaths,
+  LEFTOVER_COMMIT_SUBJECT,
 } from "../../src/real/gitOps.js";
 import { fsWith, repoDir, SANDCASTLE_DIR, testLayout, worktreeDir } from "./support.js";
 
@@ -304,5 +305,28 @@ describe("isRebasedOnto", () => {
     const runner = new RecordingCommandRunner();
     runner.fail("merge-base", new CommandFailure("git", ["merge-base"], 1, "", ""));
     expect(isRebasedOnto(runner, WORKTREE, INTEGRATION)).toBe(false);
+  });
+});
+
+describe("commitLeftovers", () => {
+  it("commits a killed stage's leftovers on the item branch, never the sandbox .env", () => {
+    const { runner, git, messages } = harness({ worktreeExists: true });
+    runner.respond("status --porcelain", " M src/a.ts\n?? .env\n");
+    expect(git.commitLeftovers("api", BRANCH)).toEqual(["src/a.ts"]);
+    expect(runner.lines).toEqual([
+      "git status --porcelain --untracked-files=all",
+      "git add --all -- . :(exclude).env",
+      `git commit --no-verify -m ${LEFTOVER_COMMIT_SUBJECT}`,
+    ]);
+    expect(messages.join()).toMatch(/committed 1 leftover file/);
+  });
+
+  it("does nothing for a clean or missing worktree", () => {
+    const clean = harness({ worktreeExists: true });
+    expect(clean.git.commitLeftovers("api", BRANCH)).toEqual([]);
+    expect(clean.runner.lines).toEqual(["git status --porcelain --untracked-files=all"]);
+    const gone = harness();
+    expect(gone.git.commitLeftovers("api", BRANCH)).toEqual([]);
+    expect(gone.runner.lines).toEqual([]);
   });
 });

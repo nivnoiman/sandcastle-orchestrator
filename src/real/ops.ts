@@ -182,7 +182,23 @@ export function statusReport(state: UiState, options: StatusOptions = {}): Recor
   };
 }
 
+const POSITIVE_INTEGER = /^[1-9]\d*$/;
+
+function onlyItemNumber(only: string | undefined): number | undefined {
+  const digits = only?.trim().replace(/^#/, "") ?? "";
+  return POSITIVE_INTEGER.test(digits) ? Number(digits) : undefined;
+}
+
+function parkedItemNumber(state: UiState, itemNumber: number, parent: number | undefined): number[] {
+  const found = findItem(state, itemNumber, parent);
+  if (found.phase !== "parked") throw new Error(`#${itemNumber} is ${found.phase}, not parked — only a parked item can be retried`);
+  return [itemNumber];
+}
+
+/** `--only=#N` (or `N`) picks that parked item; any other text filters parked items by their park reason. */
 export function parkedToRetry(state: UiState, only: string | undefined, parent?: number): number[] {
+  const itemNumber = onlyItemNumber(only);
+  if (itemNumber !== undefined) return parkedItemNumber(state, itemNumber, parent);
   const wanted = only === undefined || only === "all" ? "" : only;
   return inPhase(selectRun(state, parent), "parked")
     .filter((item) => (item.parkReason ?? "").includes(wanted))
@@ -263,4 +279,16 @@ export function finishReport(state: UiState, parent?: number): FinishReport {
   if (phase !== "green" && phase !== "skipped") return { ...report, error: `feature verify is ${String(phase)}` };
   if (run.polish.phase === "running") return { ...report, error: "polish is still running" };
   return { ...report, ok: true };
+}
+
+/** `cap <N>`: one positive integer; a second positional is almost always a parent that belongs in `--parent=`. */
+export function capValue(positionals: readonly string[]): number {
+  const [raw, ...extra] = positionals;
+  if (raw === undefined) throw new Error("cap needs a number: sandcastle cap <N> [--parent=N]");
+  if (extra.length > 0) {
+    const hint = extra.length === 1 ? ` — for one run's cap: sandcastle cap ${extra[0]} --parent=${raw}` : "";
+    throw new Error(`cap takes one number, got "${positionals.join(" ")}"${hint}`);
+  }
+  if (!POSITIVE_INTEGER.test(raw)) throw new Error(`cap must be a positive integer, got "${raw}"`);
+  return Number(raw);
 }

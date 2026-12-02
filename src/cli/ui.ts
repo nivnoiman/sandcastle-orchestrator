@@ -19,6 +19,7 @@ import { defaultStagesRouteDeps } from "../ui/stagesRoutes.js";
 import { GitChangesSource } from "../ui/changes/source.js";
 import { SampleChangesSource } from "../ui/changes/sample.js";
 import { loadQueueFile, queueFilePath, saveQueueFile } from "../ui/queueStore.js";
+import { liveRunsPath, liveRunsStore } from "../ui/liveRuns.js";
 import { RunQueue } from "../ui/runQueue.js";
 import { dryRunSession, realSession } from "../ui/sessions.js";
 import type { RunMode } from "../ui/state.js";
@@ -229,8 +230,10 @@ const controller = new UiController({
   queue,
   globalCap: host ? { get: () => host.globalCap(), set: (value: number) => host.setGlobalCap(value) } : undefined,
   reset,
+  reloadSecrets: host ? () => host.reloadSecrets() : undefined,
   now: () => new Date(),
   idleTimeoutSeconds: clampIdleTimeout(idleTimeoutSeconds ?? envNumber(process.env["SANDCASTLE_IDLE_TIMEOUT"])),
+  liveRuns: mode === "real" ? liveRunsStore(nodeFileSystem, liveRunsPath(resolveLayout(nodeFileSystem).sandcastleDir)) : undefined,
 });
 
 const registry = createInstanceRegistry();

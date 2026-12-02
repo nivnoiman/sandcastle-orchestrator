@@ -6,7 +6,7 @@ import type { CommandRequest, CommandResult, CommandRunner } from "../../src/rea
 import { MemoryFileSystem } from "../../src/real/fileSystem.js";
 import { memoryPath } from "../../src/real/memories.js";
 import { layoutFrom, memoryProjectSuffix, type SandcastleLayout } from "../../src/real/paths.js";
-import { assertPreflight, runPreflight, type PreflightDeps } from "../../src/real/preflight.js";
+import { assertPreflight, preflightLine, runPreflight, type PreflightDeps } from "../../src/real/preflight.js";
 import { hostSkillPath, REQUIRED_SKILLS } from "../../src/real/skills.js";
 import { testConfig, testRunModel, HOME, SANDCASTLE_DIR } from "./support.js";
 
@@ -132,6 +132,23 @@ describe("preflight", () => {
     );
 
     expect(report.failures[0]?.detail).toContain("rate-limit");
+  });
+
+  it("warns, without failing, when agents run on the host login instead of a long-lived token", async () => {
+    const report = await runPreflight(deps());
+
+    const mode = report.checks.find((check) => check.name === "agent auth mode");
+    expect(mode?.ok).toBe(true);
+    expect(mode?.warning).toContain("claude setup-token");
+    expect(preflightLine(mode!)).toContain("[preflight] warn agent auth mode");
+  });
+
+  it("names the token mode when CLAUDE_CODE_OAUTH_TOKEN is set, and does not warn", async () => {
+    const report = await runPreflight(deps({ config: testConfig({ claudeOauthToken: "oat-x" }) }));
+
+    const mode = report.checks.find((check) => check.name === "agent auth mode");
+    expect(mode?.detail).toContain("token");
+    expect(mode?.warning).toBeUndefined();
   });
 
   it("lists every failure in the error assertPreflight throws", async () => {

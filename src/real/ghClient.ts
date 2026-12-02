@@ -1,5 +1,6 @@
 import { isFixedStageLabel, isStageLabel, type GhClient, type MergedPullRequest, type StageLabel } from "../engine/adapters.js";
-import type { CreateDraftPrInput, PullRequestRef, PullRequestSeam, TrackerItemReader } from "../tracker/types.js";
+import type { CreateDraftPrInput, HumanStep, PullRequestRef, PullRequestSeam, TrackerItemReader } from "../tracker/types.js";
+import { issueNumberFromUrl, stripCriterionLines } from "../tracker/criteria.js";
 import type { TargetRepo } from "../model/runModel.js";
 import { integrationBase, repoSlug } from "../project/projectConfig.js";
 import type { CommandRunner } from "./commandRunner.js";
@@ -84,6 +85,19 @@ function parseLabelNames(raw: string): string[] {
     .filter((name): name is string => typeof name === "string");
 }
 
+function parseIssueBody(itemNumber: number, raw: string): string {
+  const unreadable = (why: string) => new Error(`gh issue view #${itemNumber} gave no readable body (${why}): ${JSON.stringify(raw.slice(0, 200))}`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (cause) {
+    throw unreadable(messageOf(cause));
+  }
+  if (typeof parsed !== "object" || parsed === null || !("body" in parsed)) throw unreadable("no body field");
+  if (typeof parsed.body !== "string") throw unreadable("body is not a string");
+  return parsed.body;
+}
+
 const CUSTOM_STAGE_LABEL_COLOR = "5319E7";
 const UPSERT_LABEL_FLAG = "--force";
 
@@ -154,6 +168,32 @@ export class RealGhClient implements GhClient, TrackerItemReader, PullRequestSea
   closeIssue(itemNumber: number, mergedPullRequestUrl: string): void {
     this.comment(itemNumber, closingComment(mergedPullRequestUrl));
     this.gh(["issue", "close", String(itemNumber), "--repo", this.deps.hubRepo]);
+  }
+
+  createHumanStep(step: HumanStep): number {
+    const hub = this.deps.hubRepo;
+    const { stdout } = this.deps.runner.run({
+      command: "gh",
+      args: ["issue", "create", "--repo", hub, "--title", step.title, "--body-file", "-", "--label", "ready-for-human", "--label", `repo:${step.repo}`],
+      input: step.body,
+    });
+    const number = issueNumberFromUrl(stdout);
+    const id = this.gh(["api", `repos/${hub}/issues/${number}`, "--jq", ".id"]).stdout.trim();
+    this.gh(["api", "-X", "POST", `repos/${hub}/issues/${step.parentNumber}/sub_issues`, "-F", `sub_issue_id=${id}`]);
+    this.deps.log(`opened human step #${number} under #${step.parentNumber}`);
+    return number;
+  }
+
+  stripCriteria(itemNumber: number, criteria: readonly string[]): number {
+    const { stdout } = this.gh(["issue", "view", String(itemNumber), "--repo", this.deps.hubRepo, "--json", "body"]);
+    const stripped = stripCriterionLines(parseIssueBody(itemNumber, stdout.trim()), criteria);
+    if (stripped.removed === 0) return 0;
+    this.deps.runner.run({
+      command: "gh",
+      args: ["issue", "edit", String(itemNumber), "--repo", this.deps.hubRepo, "--body-file", "-"],
+      input: stripped.text,
+    });
+    return stripped.removed;
   }
 
   findPullRequest(repo: TargetRepo, branch: string, baseBranch?: string): PullRequestRef | undefined {

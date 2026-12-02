@@ -5,6 +5,7 @@ import { REWORK_LIMIT_DEFAULT } from "../src/engine/rework.js";
 import { isTargetRepo } from "../src/model/runModel.js";
 import { bootProject } from "../src/project/boot.js";
 import { DEFAULT_MONGO_IMAGE, integrationBase, knownRepos } from "../src/project/projectConfig.js";
+import { STAGE_WALL_CLOCK_DEFAULT, TOOL_TIMEOUT_DEFAULT } from "../src/project/selfHealingConfig.js";
 import { NodeCommandRunner, runWithIdleTimeout } from "../src/real/commandRunner.js";
 import {
   assertDockerReady,
@@ -170,6 +171,9 @@ try {
       emptyStageRetries: 0,
       verify: project.verify,
       verifyServices: {},
+      toolTimeoutSeconds: TOOL_TIMEOUT_DEFAULT,
+      stageWallClockSeconds: STAGE_WALL_CLOCK_DEFAULT,
+      flakeSignatures: {},
     },
     containerGitDir(resolveGitDir(runner, worktree)),
     provider,

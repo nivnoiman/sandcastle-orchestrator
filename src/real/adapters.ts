@@ -99,6 +99,7 @@ export function createRealAdapters(deps: RealAdaptersDeps): RealAdapterBundle {
     syncWithIntegration: (repo, branch, integrationBranch) => git.syncWithIntegration(repo, branch, integrationBranch),
     rebaseOntoIntegration: (repo, branch, integrationBranch) => git.rebaseOntoIntegration(repo, branch, integrationBranch),
     runChecks: (request) => sandbox.runChecks(request),
+    commitLeftovers: (repo, branch) => git.commitLeftovers(repo, branch),
   };
 
   return {

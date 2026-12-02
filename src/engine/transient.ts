@@ -15,6 +15,8 @@ const TRANSIENT_SIGNATURES: readonly RegExp[] = [
   /error connecting to (?:api\.)?github\.com/i,
   /TLS handshake timeout/i,
   /\boverloaded_error\b/,
+  /prebuild-install warn install No prebuilt binaries found/i,
+  /host command timed out after \d+s/,
 ];
 
 export function transientSignature(text: string | undefined): string | undefined {
