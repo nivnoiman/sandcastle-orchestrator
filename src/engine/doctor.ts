@@ -76,12 +76,16 @@ export function doctorSentinel(round: number, kind: FailureKind): string {
   return `<!-- sandcastle:doctor round=${round} kind=${kind} -->`;
 }
 
+export function riskLine(verdict: DoctorVerdict): string {
+  return `Risk: **${verdict.risk}** — ${verdict.why}`;
+}
+
 export function doctorComment(round: number, kind: FailureKind, verdict: DoctorVerdict): string {
   return [
     doctorSentinel(round, kind),
     `**sandcastle Doctor** (round ${round}, after ${kind}) — ${actionSummary(verdict)}.`,
     "",
-    `Risk: **${verdict.risk}** — ${verdict.why}`,
+    riskLine(verdict),
     "",
     fencedBlock(JSON.stringify(verdict, null, 2), "json"),
   ].join("\n");
