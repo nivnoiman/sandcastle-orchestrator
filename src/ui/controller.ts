@@ -9,7 +9,7 @@ import type { TrackerKind } from "../project/projectConfig.js";
 import { scrubProbeError, type AuthRecheck } from "../real/authHold.js";
 import { parseAttemptId, type AttemptChunk, type AttemptRecord } from "../real/attemptLog.js";
 import type { ResetPlan, ResetReport } from "../real/reset.js";
-import { IDLE_TIMEOUT_DEFAULT } from "../real/env.js";
+import { IDLE_TIMEOUT_DEFAULT, type SecretsReload } from "../real/env.js";
 import { ParentRunSlot, ParentRunSlots, type QuietFor, type Session, type SlotNote } from "./parentRunSlot.js";
 import { quietInfo } from "./quiet.js";
 import { RunQueue, type QueueMode } from "./runQueue.js";
@@ -72,6 +72,8 @@ export interface ControllerDeps {
   globalCap?: GlobalCapControl | undefined;
   reset?: ResetOps | undefined;
   now: () => Date;
+  /** Real mode: re-reads .env.orchestrator into the live control plane. */
+  reloadSecrets?: (() => SecretsReload) | undefined;
   /** Per-agent idle timeout in seconds; Quiet starts at half of it. */
   idleTimeoutSeconds?: number;
 }
@@ -116,6 +118,7 @@ export class UiController {
   private readonly added = new Map<number, ParentSummary>();
   private readonly startingFromQueue = new Set<number>();
   private readonly removedWhileStarting = new Set<number>();
+  private readonly relaunchOnSettle = new Set<number>();
   private authRecheck: Promise<AuthRecheck> | undefined;
   private authRecheckError: string | undefined;
 
@@ -340,6 +343,15 @@ export class UiController {
     return { ...hold, probe: { running: this.authRecheck !== undefined, providers: this.authProviders(), error: this.authRecheckError } };
   }
 
+  reloadSecrets(): SecretsReload {
+    const reload = this.deps.reloadSecrets;
+    if (!reload) throw new OperatorError("secrets reload needs a real control plane — a dry run holds no secrets");
+    const result = reload();
+    this.note("note", undefined, `re-read .env.orchestrator — GH_TOKEN ${result.ghToken ? "set" : "missing"}, agent auth: ${result.agentAuth}`);
+    this.publish();
+    return result;
+  }
+
   async recheckAuth(parent: number): Promise<AuthRecheck> {
     const slot = this.slots.require(parent);
     const recheck = slot.session.recheckAuth;
@@ -435,8 +447,10 @@ export class UiController {
 
   private settleSlot(slot: ParentRunSlot, failure: string | undefined): void {
     slot.markSettled();
+    const relaunchWanted = this.relaunchOnSettle.delete(slot.parentNumber);
     if (!this.slots.isCurrent(slot)) return;
     if (failure) this.noteFor(slot.parentNumber)("warn", undefined, `the run ended with an error: ${failure}`);
+    if (relaunchWanted) this.relaunch(slot);
     void this.startQueued();
     this.publish();
   }
@@ -592,8 +606,31 @@ export class UiController {
   }
 
   retryItem(itemNumber: number): void {
-    this.slots.requireForItem(itemNumber).engine.retryItem(itemNumber);
+    const slot = this.slots.requireForItem(itemNumber);
+    slot.engine.retryItem(itemNumber);
+    if (slot.ended()) this.relaunchEnded(slot, itemNumber);
     this.publish();
+  }
+
+  private relaunchEnded(slot: ParentRunSlot, itemNumber: number): void {
+    const parent = slot.parentNumber;
+    if (slot.settled()) {
+      this.noteFor(parent)("note", itemNumber, `re-queued after #${parent}'s run ended — starting #${parent} again to pick it up`);
+      this.relaunch(slot);
+      return;
+    }
+    this.relaunchOnSettle.add(parent);
+    this.noteFor(parent)("note", itemNumber, `re-queued while #${parent} is stopping — #${parent} starts again once it settles`);
+  }
+
+  private relaunch(slot: ParentRunSlot): void {
+    const parent = slot.parentNumber;
+    const cap = slot.engine.cap();
+    const started = this.startRefusal() === undefined ? this.startRun({ parent, cap }) : this.queueRuns([parent], cap);
+    started.catch((cause: unknown) => {
+      this.noteFor(parent)("warn", undefined, `#${parent} could not start again: ${messageOf(cause)}`);
+      this.publish();
+    });
   }
 
   commentItem(itemNumber: number, body: string): void {

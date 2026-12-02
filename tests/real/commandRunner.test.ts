@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { transientSignature } from "../../src/engine/transient.js";
 import {
   AgentIdleTimeoutError,
   CommandFailure,
+  CommandTimeoutError,
+  HOST_COMMAND_TIMEOUT_SECONDS,
+  NodeCommandRunner,
   isAgentIdleTimeout,
   runWithIdleTimeout,
   silenceAfterTick,
@@ -131,5 +135,26 @@ describe("CommandFailure", () => {
     expect(failure.message).not.toContain("sk-ant-secret");
     expect(failure.message).toContain("ancestor=img");
     expect(failure.args).toContain("GH_TOKEN=ghp_supersecret");
+  });
+});
+
+describe("NodeCommandRunner.run timeout", () => {
+  it("kills a hung host command and fails with a transient timeout instead of blocking the engine forever", () => {
+    const runner = new NodeCommandRunner();
+    const started = Date.now();
+    let caught: unknown;
+    try {
+      runner.run({ command: process.execPath, args: ["-e", "setTimeout(() => {}, 20000)"], timeoutSeconds: 1 });
+    } catch (cause) {
+      caught = cause;
+    }
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(caught).toBeInstanceOf(CommandTimeoutError);
+    expect((caught as Error).message).toContain("host command timed out after 1s");
+    expect(transientSignature((caught as Error).message)).toBe("host command timed out after 1s");
+  });
+
+  it("defaults every host command to a bounded timeout", () => {
+    expect(HOST_COMMAND_TIMEOUT_SECONDS).toBe(300);
   });
 });

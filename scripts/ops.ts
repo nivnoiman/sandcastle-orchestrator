@@ -10,7 +10,7 @@ import { loadOrchestratorConfig, resolveLayout } from "../src/real/env.js";
 import { TOOL_DIR } from "../src/real/paths.js";
 import { staleSkills } from "../src/skills/install.js";
 import { nodeFileSystem } from "../src/real/fileSystem.js";
-import { findItem, finishReport, launchPlan, parkedToRetry, queueReport, statusReport, waitingItems } from "../src/real/ops.js";
+import { capValue, findItem, finishReport, launchPlan, parkedToRetry, queueReport, statusReport, waitingItems } from "../src/real/ops.js";
 import { runPreflight, type PreflightReport } from "../src/real/preflight.js";
 import { resolveUiPort } from "../src/ui/server.js";
 import type { UiState } from "../src/ui/state.js";
@@ -33,8 +33,8 @@ const USAGE = [
   "  status [--parent=N] [--items]      one run: phases, holds, waiting reasons, parks, its feed and the queue",
   "  status --summary                   queue, global slots and one line per run (also what status prints when it cannot pick one run)",
   "  queue                              queue settings, the queued parents and the runs on the control plane",
-  "  recheck-auth [--parent=N]          after the Operator re-logged in: probe the agent credentials now and lift the auth Hold if they work",
-  "  resume-parked [--parent=N] [--only=<text>]  retry every parked item whose reason contains <text> (default: all)",
+  "  recheck-auth [--parent=N]          re-read .env.orchestrator, then probe the agent credentials and lift the auth Hold if they work",
+  "  resume-parked [--parent=N] [--only=#N|<text>]  retry parked item #N, or every parked item whose reason contains <text> (default: all)",
   "  resolve-conflict <item> [--parent=N]        retry one parked item — the gate re-runs and may resolve it with an agent",
   "  logs <item> [stage] [--bytes=N]    tail the newest recorded attempt for that item",
   "  finish [--parent=N]                assert the run is complete and print its integration → base pull requests",
@@ -271,7 +271,7 @@ async function queueAction(path: string): Promise<void> {
 }
 
 async function cap(): Promise<void> {
-  const value = requiredNumber("cap");
+  const value = capValue(rest);
   const parent = parentFlag();
   if (parent === undefined) await api("/api/cap", { method: "POST", body: { value } });
   else await api(`/api/runs/${parent}/cap`, { method: "POST", body: { cap: value } });
@@ -300,16 +300,20 @@ async function queue(): Promise<void> {
 }
 
 async function recheckAuth(): Promise<void> {
+  const { result: secrets } = await api<{ result: { ghToken: boolean; agentAuth: string } }>("/api/secrets/reload", { method: "POST" });
   const state = await api<UiState>("/api/state");
   const held = state.runs.filter((run) => run.hold?.reason === "auth").map((run) => run.parent.number);
   const parent = parentFlag() ?? (held.length === 1 ? held[0] : undefined);
-  if (parent === undefined) {
-    die(held.length === 0 ? "no run is held on agent credentials - nothing to re-check" : `several runs are held on agent credentials (${held.map((n) => `#${n}`).join(", ")}) - pass --parent=N`);
+  if (parent === undefined && held.length === 0) {
+    print({ ok: true, secrets, note: "re-read .env.orchestrator; no run is held on agent credentials, so there is nothing to re-check" });
+    return;
   }
+  if (parent === undefined) die(`several runs are held on agent credentials (${held.map((n) => `#${n}`).join(", ")}) - pass --parent=N`, { secrets });
   const { result } = await api<{ result: { ok: boolean; error?: string } }>(`/api/runs/${parent}/auth/recheck`, { method: "POST" });
   print({
     ok: result.ok,
     parent,
+    secrets,
     ...(result.ok ? { note: "agent credentials work - the auth Hold is lifted and waiting items resume" } : { error: result.error, note: "still rejected - the hold stays; log in again (claude /login on this machine) and re-run recheck-auth" }),
   });
   if (!result.ok) process.exit(1);

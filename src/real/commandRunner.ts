@@ -7,6 +7,8 @@ export interface CommandRequest {
   cwd?: string;
   env?: Readonly<Record<string, string>>;
   input?: string;
+  /** `run` only: kill the command after this long; default HOST_COMMAND_TIMEOUT_SECONDS. */
+  timeoutSeconds?: number;
 }
 
 export interface CommandResult {
@@ -60,6 +62,20 @@ export class CommandFailure extends Error {
   }
 }
 
+export const HOST_COMMAND_TIMEOUT_SECONDS = 300;
+
+export class CommandTimeoutError extends CommandFailure {
+  constructor(command: string, args: readonly string[], readonly timeoutSeconds: number, stdout: string, stderr: string) {
+    super(command, args, undefined, stdout, stderr);
+    this.message = `${command} ${redactArgs(args).join(" ")}: host command timed out after ${timeoutSeconds}s — killed`;
+    this.name = "CommandTimeoutError";
+  }
+}
+
+function timedOut(cause: unknown): boolean {
+  return typeof cause === "object" && cause !== null && "code" in cause && cause.code === "ETIMEDOUT";
+}
+
 export class AgentIdleTimeoutError extends Error {
   readonly agentIdleTimeout = true;
 
@@ -102,6 +118,7 @@ function streamText(cause: unknown, key: "stdout" | "stderr"): string {
 
 export class NodeCommandRunner implements CommandRunner {
   run(request: CommandRequest): CommandResult {
+    const timeoutSeconds = request.timeoutSeconds ?? HOST_COMMAND_TIMEOUT_SECONDS;
     try {
       const stdout = execFileSync(request.command, [...request.args], {
         cwd: request.cwd,
@@ -111,9 +128,14 @@ export class NodeCommandRunner implements CommandRunner {
         maxBuffer: MAX_BUFFER,
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
+        timeout: timeoutSeconds * 1000,
+        killSignal: "SIGKILL",
       });
       return { stdout, stderr: "" };
     } catch (cause) {
+      if (timedOut(cause)) {
+        throw new CommandTimeoutError(request.command, request.args, timeoutSeconds, streamText(cause, "stdout"), streamText(cause, "stderr"));
+      }
       throw new CommandFailure(
         request.command,
         request.args,

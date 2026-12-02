@@ -83,6 +83,7 @@ export async function startParentRun(host: ControlPlaneHost, options: ParentRunO
   const { plane } = lease;
   const { runner, fs, layout, verifyMutex } = plane;
   const config = withProjectAtRunStart(plane.config, activeProject());
+  lease.track(config);
   let engineRef: Engine | undefined;
   const slots = plane.broker.slotsFor({ refill: () => engineRef?.refill() });
 

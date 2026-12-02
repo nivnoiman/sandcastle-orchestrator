@@ -229,6 +229,7 @@ const controller = new UiController({
   queue,
   globalCap: host ? { get: () => host.globalCap(), set: (value: number) => host.setGlobalCap(value) } : undefined,
   reset,
+  reloadSecrets: host ? () => host.reloadSecrets() : undefined,
   now: () => new Date(),
   idleTimeoutSeconds: clampIdleTimeout(idleTimeoutSeconds ?? envNumber(process.env["SANDCASTLE_IDLE_TIMEOUT"])),
 });

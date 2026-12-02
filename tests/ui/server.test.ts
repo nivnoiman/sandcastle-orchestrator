@@ -12,6 +12,7 @@ import { dryRunSession } from "../../src/ui/sessions.js";
 import { AttemptLogStore } from "../../src/real/attemptLog.js";
 import { MemoryFileSystem } from "../../src/real/fileSystem.js";
 import { testLayout } from "../real/support.js";
+import type { SecretsReload } from "../../src/real/env.js";
 import { ITEM_PHASES, phaseCounts, UI_STAGE_CHAIN, type UiState } from "../../src/ui/state.js";
 import { snapshot } from "../fixtures.js";
 
@@ -24,6 +25,7 @@ interface BootOptions {
   preselectedParent?: number;
   reset?: ResetOps;
   attempts?: AttemptReader;
+  reloadSecrets?: () => SecretsReload;
 }
 
 export function testResetPlan(): ResetPlan {
@@ -126,6 +128,7 @@ async function boot(options: BootOptions = {}): Promise<Booted> {
       ...(options.attempts ? { attempts: options.attempts } : {}),
     }),
     reset: options.reset,
+    ...(options.reloadSecrets ? { reloadSecrets: options.reloadSecrets } : {}),
     now: () => new Date("2026-08-15T09:00:00.000Z"),
   });
   const server = await startUiServer(controller, 0);
@@ -190,6 +193,20 @@ async function bootRunning(cap = 2): Promise<Booted> {
 afterEach(async () => {
   await booted?.server.close();
   booted = undefined;
+});
+
+describe("secrets reload", () => {
+  it("re-reads .env.orchestrator and answers with the auth mode, never the token", async () => {
+    const { post, state } = await boot({ reloadSecrets: () => ({ ghToken: true, agentAuth: "token" }) });
+    const reloaded = await post("/api/secrets/reload");
+    expect(reloaded).toEqual({ status: 200, body: { ok: true, result: { ghToken: true, agentAuth: "token" } } });
+    expect((await state()).feed.at(-1)?.message).toContain("agent auth: token");
+  });
+
+  it("refuses where no real control plane holds secrets", async () => {
+    const { post } = await boot();
+    expect((await post("/api/secrets/reload")).status).toBe(409);
+  });
 });
 
 describe("reset from the control plane", () => {

@@ -82,6 +82,11 @@ export class ParentRunSlot {
     this.finishedSettled = true;
   }
 
+  /** Stopped or settled: its engine can no longer claim a slot, so nothing readmitted into it ever starts. */
+  ended(): boolean {
+    return this.stopped || this.settled();
+  }
+
   itemsInFlight(): boolean {
     return !this.stopped && !this.settled() && !this.engine.complete();
   }

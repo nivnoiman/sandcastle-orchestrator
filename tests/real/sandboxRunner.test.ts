@@ -237,6 +237,12 @@ describe("container composition", () => {
     for (const skill of REQUIRED_SKILLS) expect(command).toContain(`test -f ${containerSkillPath(skill)}`);
   });
 
+  it("drops the hydrated host login when a token or api key is in the env, so a stale refresh token cannot win", () => {
+    const command = hydrateHomeCommand();
+    expect(command).toContain('[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ] || rm -f /home/agent/.claude/.credentials.json');
+    expect(command.indexOf("rm -f /home/agent/.claude/.credentials.json")).toBeGreaterThan(command.indexOf("tar -C /home/agent/.claude-host"));
+  });
+
   it("matches the host's line endings so a Windows checkout is not spuriously dirty in the container", () => {
     expect(hydrateHomeCommand()).toContain("git config --global core.autocrlf true");
   });

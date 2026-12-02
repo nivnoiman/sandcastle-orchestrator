@@ -297,6 +297,10 @@ export function createUiApp(controller: UiController, instance?: InstanceInfo, p
     );
   });
 
+  app.post("/api/secrets/reload", (_request, response) => {
+    send(response, () => controller.reloadSecrets());
+  });
+
   app.post("/api/reset", (request, response) => {
     let parent: number;
     let apply: boolean;

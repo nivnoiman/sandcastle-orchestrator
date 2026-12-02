@@ -52,6 +52,13 @@ describe("reset — the lock", () => {
     expect(() => planReset({ ...deps, isAlive: () => true })).toThrow(/still running \(pid 4242\)/);
   });
 
+  it("reclaims a lock taken before a reboot even when its pid is alive again", () => {
+    const lock = JSON.stringify({ pid: 4242, startedAt: "2026-08-15T00:00:00.000Z", bootTime: "2026-08-14T08:00:00.000Z" });
+    const { deps } = harness({ lock });
+    const plan = planReset({ ...deps, isAlive: () => true, bootTime: "2026-08-15T09:00:00.000Z" });
+    expect(plan.lock).toMatchObject({ reclaim: true, pid: 4242 });
+  });
+
   it("plans to reclaim a lock whose holder is dead and removes it on apply", () => {
     const { deps, fs } = harness({ lock: JSON.stringify({ pid: 4242, startedAt: "2026-08-15T00:00:00.000Z" }) });
     const plan = planReset(deps);
