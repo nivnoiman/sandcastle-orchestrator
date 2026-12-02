@@ -17,10 +17,12 @@ import { boundedTail, fencedBlock } from "../markdown.js";
 import type { TargetRepo } from "../model/runModel.js";
 import { agentWaitFrom, commandFailureDetail, isAgentWait, transientWaitFrom } from "./agentFailure.js";
 import type { AttemptLogStore, AttemptWriter } from "./attemptLog.js";
+import { containerActivityProbe } from "./activityProbe.js";
 import {
   isAgentIdleTimeout,
   runWithIdleTimeout,
   type CommandRunner,
+  type IdleOptions,
 } from "./commandRunner.js";
 import {
   claudeProvider,
@@ -45,10 +47,10 @@ import {
   withContainerEnvFile,
   type ContainerSpec,
 } from "./docker.js";
-import { bootstrapScript, checkCommand, salvageIdleTimeout, stageCheckCommands, type OrchestratorConfig } from "./env.js";
+import { bootstrapScript, checkCommand, foregroundOnlyBashEnv, salvageIdleTimeout, stageCheckCommands, type OrchestratorConfig } from "./env.js";
 import { buildStageCheckFixPrompt, installPrePushHookCommand, STAGE_HOOKS_GIT_ENV, stageChecksNote } from "./stageGate.js";
 import type { FileSystemPort } from "./fileSystem.js";
-import { commitSubjectsAhead, countCommitsAhead, isRebasedOnto, resolveGitDir } from "./gitOps.js";
+import { commitLeftovers, commitSubjectsAhead, countCommitsAhead, isRebasedOnto, resolveGitDir, type GitIdentity } from "./gitOps.js";
 import type { PullRequestOps } from "./ghClient.js";
 import { CONTAINER_HOME, repoRoot, toDockerPath, worktreePath, type SandcastleLayout } from "./paths.js";
 import {
@@ -97,7 +99,7 @@ export const CONTAINER_LOCAL_ENTRIES = ["node_modules", ".jest-cache"] as const;
 export type WorkspaceMode = "bind" | "copy";
 
 const GIT_DIR_MARKER = "/.git/";
-const AGENT_IDENTITY = { name: "sandcastle agent", email: "noreply@anthropic.com" };
+const AGENT_IDENTITY: GitIdentity = { name: "sandcastle agent", email: "noreply@anthropic.com" };
 
 export interface SandboxRunnerDeps {
   runner: CommandRunner;
@@ -205,15 +207,6 @@ export function containerGitDir(absoluteGitDir: string): string {
   return `${CONTAINER_GITDIR}/${normalized.slice(marker + GIT_DIR_MARKER.length)}`;
 }
 
-function foregroundOnlyBashEnv(idleTimeoutSeconds: number): Record<string, string> {
-  const timeoutMs = String(idleTimeoutSeconds * 1000);
-  return {
-    BASH_DEFAULT_TIMEOUT_MS: timeoutMs,
-    BASH_MAX_TIMEOUT_MS: timeoutMs,
-    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
-  };
-}
-
 export function containerEnv(
   config: OrchestratorConfig,
   gitDir: string,
@@ -229,7 +222,7 @@ export function containerEnv(
     GIT_COMMITTER_NAME: AGENT_IDENTITY.name,
     GIT_COMMITTER_EMAIL: AGENT_IDENTITY.email,
     JEST_MAX_WORKERS: config.jestWorkers,
-    ...foregroundOnlyBashEnv(config.idleTimeoutSeconds),
+    ...foregroundOnlyBashEnv(config.toolTimeoutSeconds),
   };
   Object.assign(env, provider.authEnv(config), extra);
   return env;
@@ -515,13 +508,14 @@ export class DockerSandboxRunner implements SandboxRunner {
   }
 
   private async salvage(request: SpawnRequest, attempt: string, worktree: string, cause: unknown, baseline: number | undefined): Promise<void> {
+    this.commitIdleLeftovers(request, worktree);
     const decision = this.salvageDecision(request, worktree, baseline);
     if (decision.kind !== "run") {
       this.deps.warn(request.itemNumber, decision.reason);
       if (decision.kind === "abandon") throw cause;
       return;
     }
-    const budget = salvageIdleTimeout(this.deps.config.idleTimeoutSeconds);
+    const budget = this.deps.config.idleTimeoutSeconds;
     this.deps.warn(
       request.itemNumber,
       `${decision.reason} — running a constrained salvage pass in a fresh container (${budget}s idle budget)`,
@@ -537,6 +531,17 @@ export class DockerSandboxRunner implements SandboxRunner {
       if (isAgentWait(salvageCause)) throw salvageCause;
       const reason = messageOf(salvageCause);
       throw new Error(`${request.stage} idle-timed out; salvage pass also failed: ${reason.slice(0, 300)}`);
+    }
+  }
+
+  private commitIdleLeftovers(request: SpawnRequest, worktree: string): void {
+    const subject = `${stageCommitTag(request.stage)} uncommitted work left when the ${request.stage} agent idle-timed out`;
+    try {
+      const paths = commitLeftovers(this.deps.runner, worktree, subject, AGENT_IDENTITY);
+      if (paths.length === 0) return;
+      this.deps.warn(request.itemNumber, `committed ${paths.length} uncommitted file(s) the idle-timed-out agent left on ${request.branch}`);
+    } catch (cause) {
+      this.deps.warn(request.itemNumber, `could not commit the idle-timed-out agent's leftovers on ${request.branch}: ${messageOf(cause)}`);
     }
   }
 
@@ -854,7 +859,7 @@ export class DockerSandboxRunner implements SandboxRunner {
                 teeChecks(chunk);
               },
             }),
-            this.deps.config.idleTimeoutSeconds,
+            this.cpuAwareLivenessWithWallClock(container, this.deps.config.idleTimeoutSeconds),
           );
         } catch (cause) {
           throw new CheckFailure(command, tail.text(), cause);
@@ -1041,11 +1046,19 @@ export class DockerSandboxRunner implements SandboxRunner {
           input: prompt,
           onOutput: this.tee(attempt, `\n--- agent (${described}) ---\n`),
         }),
-        idleSeconds,
+        this.cpuAwareLivenessWithWallClock(container, idleSeconds),
       );
     } catch (cause) {
       throw agentWaitFrom(cause, agent.provider.classify) ?? transientWaitFrom(cause) ?? cause;
     }
+  }
+
+  private cpuAwareLivenessWithWallClock(container: string, idleTimeoutSeconds: number): IdleOptions {
+    return {
+      idleTimeoutSeconds,
+      wallClockSeconds: Math.max(this.deps.config.stageWallClockSeconds, idleTimeoutSeconds),
+      busy: containerActivityProbe(this.deps.runner, container, { onError: this.deps.log }).busy,
+    };
   }
 
   private requireWorktree(repo: TargetRepo, branch: string): string {

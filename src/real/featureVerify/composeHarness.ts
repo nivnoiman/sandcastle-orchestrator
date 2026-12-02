@@ -19,7 +19,7 @@ import {
   withContainerEnvFile,
 } from "../docker.js";
 import { resolveAgent } from "../agents/index.js";
-import { envKeySuffix, parseEnvFile, perRepoValue, resolveSandboxEnvFile, type OrchestratorConfig } from "../env.js";
+import { envKeySuffix, foregroundOnlyBashEnv, parseEnvFile, perRepoValue, resolveSandboxEnvFile, type OrchestratorConfig } from "../env.js";
 import type { FileSystemPort } from "../fileSystem.js";
 import type { VerifyWorktrees } from "../gitOps.js";
 import { integrationBase, knownRepos, type VerifyService } from "../../project/projectConfig.js";
@@ -278,7 +278,7 @@ export class DockerComposeHarness implements VerifyHarness {
       if (service.baseUrl) env[`SANDCASTLE_${envKeySuffix(service.repo)}_URL`] = service.baseUrl;
     }
     const { provider } = resolveAgent(this.deps.config, "feature-verify");
-    Object.assign(env, provider.authEnv(this.deps.config));
+    Object.assign(env, provider.authEnv(this.deps.config), foregroundOnlyBashEnv(this.deps.config.toolTimeoutSeconds));
 
     this.claim(
       `container ${container}`,

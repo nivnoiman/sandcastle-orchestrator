@@ -61,6 +61,8 @@ export interface OrchestratorConfig {
   emptyStageRetries: number;
   verify: VerifyStrategy;
   verifyServices: Record<TargetRepo, VerifyService>;
+  toolTimeoutSeconds: number;
+  stageWallClockSeconds: number;
 }
 
 const LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/;
@@ -264,6 +266,18 @@ export function loadOrchestratorConfig(
     emptyStageRetries: reworkLimit(values, "SANDCASTLE_EMPTY_RETRY_LIMIT", EMPTY_STAGE_RETRIES_DEFAULT),
     verify: project.verify,
     verifyServices: verifyServices(values, project.verify),
+    toolTimeoutSeconds: project.selfHealing.toolTimeoutSeconds,
+    stageWallClockSeconds: project.selfHealing.stageWallClockSeconds,
+  };
+}
+
+/** Claude Code's Bash tool runs long commands in the foreground for up to the tool timeout; background tasks stay off. */
+export function foregroundOnlyBashEnv(toolTimeoutSeconds: number): Record<string, string> {
+  const timeoutMs = String(toolTimeoutSeconds * 1000);
+  return {
+    BASH_DEFAULT_TIMEOUT_MS: timeoutMs,
+    BASH_MAX_TIMEOUT_MS: timeoutMs,
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
   };
 }
 

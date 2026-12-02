@@ -184,10 +184,10 @@ describe("container composition", () => {
     expect(containerEnv(testConfig({ jestWorkers: "50%" }), CONTAINER_GIT_DIR)["JEST_MAX_WORKERS"]).toBe("50%");
   });
 
-  it("keeps long commands in the foreground: Bash timeout spans the idle budget, background tasks off", () => {
-    const env = containerEnv(testConfig({ idleTimeoutSeconds: 900 }), CONTAINER_GIT_DIR);
-    expect(env["BASH_DEFAULT_TIMEOUT_MS"]).toBe("900000");
-    expect(env["BASH_MAX_TIMEOUT_MS"]).toBe("900000");
+  it("keeps long commands in the foreground: Bash timeout is the tool timeout, not the idle budget, background tasks off", () => {
+    const env = containerEnv(testConfig({ idleTimeoutSeconds: 900, toolTimeoutSeconds: 3600 }), CONTAINER_GIT_DIR);
+    expect(env["BASH_DEFAULT_TIMEOUT_MS"]).toBe("3600000");
+    expect(env["BASH_MAX_TIMEOUT_MS"]).toBe("3600000");
     expect(env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"]).toBe("1");
   });
 
@@ -798,7 +798,56 @@ describe("salvage pass", () => {
     const agentRuns = runner.findAll(/claude -p/);
     expect(agentRuns).toHaveLength(2);
     expect(agentRuns[1]?.input).toContain("Salvage pass");
-    expect(warnings.join()).toMatch(/constrained salvage pass in a fresh container \(300s idle budget\)/);
+    expect(warnings.join()).toMatch(/constrained salvage pass in a fresh container \(600s idle budget\)/);
+  });
+
+  it("commits what the idle-timed-out agent left uncommitted on the host before deciding to salvage", async () => {
+    vi.useFakeTimers();
+    const { runner, sandbox, completion, warnings } = harness({ commits: 3 });
+    runner.respond("status --porcelain --untracked-files=all", " M src/a.ts\n?? src/b.test.ts\n?? .env\n");
+    runner.hold(/claude -p/, 1);
+    sandbox.spawnStage(SPAWN);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect((await completion).outcome).toBe("success");
+
+    expect(runner.find("git add --all")?.args).toEqual(["add", "--all", "--", ".", ":(exclude).env"]);
+    expect(runner.find("git commit --no-verify")?.args.at(-1)).toBe("feat: uncommitted work left when the develop agent idle-timed out");
+    expect(runner.find("git commit --no-verify")?.env).toMatchObject({ GIT_AUTHOR_NAME: "sandcastle agent", GIT_COMMITTER_NAME: "sandcastle agent" });
+    const agentLines = runner.lines.flatMap((line, index) => (line.includes("claude -p") ? [index] : []));
+    const committedAt = runner.lines.findIndex((line) => line.startsWith("git commit --no-verify"));
+    expect(committedAt).toBeGreaterThan(agentLines[0] ?? Number.POSITIVE_INFINITY);
+    expect(agentLines[1]).toBeGreaterThan(committedAt);
+    expect(warnings.join()).toMatch(/committed 2 uncommitted file\(s\) the idle-timed-out agent left/);
+  });
+
+  it("waits out a native-module download failure in the salvage bootstrap instead of failing the stage", async () => {
+    vi.useFakeTimers();
+    const { runner, sandbox, completion } = harness({ commits: 3 });
+    runner.hold(/claude -p/, 1);
+    runner.respond("npm ci", "", 1);
+    runner.fail(
+      "npm ci",
+      new CommandFailure(
+        "docker",
+        ["exec"],
+        127,
+        "",
+        "prebuild-install warn install No prebuilt binaries found (target=4 runtime=napi arch=x64 libc= platform=linux)\nbash: etc/install-zstd.sh: No such file or directory\nnpm error code 127",
+      ),
+    );
+    sandbox.spawnStage(SPAWN);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(await completion).toMatchObject({ outcome: "waiting", waitReason: "transient" });
+  });
+
+  it("commits nothing on the host when the idle-timed-out agent left a clean worktree", async () => {
+    vi.useFakeTimers();
+    const { runner, sandbox, completion } = harness({ commits: 3 });
+    runner.hold(/claude -p/, 1);
+    sandbox.spawnStage(SPAWN);
+    await vi.advanceTimersByTimeAsync(600_000);
+    await completion;
+    expect(runner.find("git commit --no-verify")).toBeUndefined();
   });
 
   it("tears the timed-out container down before the salvage agent touches the same worktree", async () => {

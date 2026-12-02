@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { messageOf } from "../messageOf.js";
 import { parseAgents, type AgentsConfig } from "./agentsConfig.js";
+import { parseSelfHealing, type SelfHealingConfig } from "./selfHealingConfig.js";
 import { assertStageChecksTargets, parseStageChecks, type StageChecks } from "./stageChecks.js";
 import { customStageNames, parseStages, type StageSpec } from "./stagesConfig.js";
 
@@ -84,6 +85,7 @@ export interface ProjectConfig {
   ui: UiConfig;
   agents: AgentsConfig;
   stages: readonly StageSpec[];
+  selfHealing: SelfHealingConfig;
 }
 
 type Json = Record<string, unknown>;
@@ -325,6 +327,7 @@ export function parseProjectConfig(raw: unknown, configPath: string, readText?: 
     ui: parseUi(raw["ui"]),
     agents: parseAgents(raw["agents"]),
     stages,
+    selfHealing: parseSelfHealing(raw),
   };
 }
 

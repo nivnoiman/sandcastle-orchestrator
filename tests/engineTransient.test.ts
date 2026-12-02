@@ -14,6 +14,11 @@ describe("transientSignature", () => {
     );
     expect(transientSignature("error connecting to api.github.com")).toBe("error connecting to api.github.com");
     expect(transientSignature("The requested URL returned error: 503")).toBe("The requested URL returned error: 503");
+    expect(
+      transientSignature(
+        "prebuild-install warn install No prebuilt binaries found (target=4 runtime=napi arch=x64 libc= platform=linux)\nbash: etc/install-zstd.sh: No such file or directory\nnpm error code 127",
+      ),
+    ).toBe("prebuild-install warn install No prebuilt binaries found");
   });
 
   it("leaves real failures alone", () => {

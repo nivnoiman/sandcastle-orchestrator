@@ -475,17 +475,24 @@ boundary that exists:
 ### Idle timeout and the salvage pass
 
 Each agent gets an idle budget (`--idle-timeout=N`, else `SANDCASTLE_IDLE_TIMEOUT` in the tool-wide or project `.env.orchestrator`, else `idleTimeoutSeconds` in `.sandcastle/config.json`, default 1200s, clamped to
-[60, 7200]; the same value is the container Bash tool timeout, so it also bounds one foreground test run) measured from its last output, not from launch. Silence is counted on a
+[60, 7200]) measured from its last output, not from launch. Silence is counted on a
 15s tick. A tick that arrives more than four ticks late means the host was asleep, and
 it counts as one tick, so waking a machine up does not kill a stage that was fine when it
-went to sleep. On timeout the container is killed and `AgentIdleTimeoutError` is raised,
-then the develop stage looks at what actually landed:
+went to sleep. Once a command has been silent for half its budget, each tick asks
+`containerActivityProbe` whether the container burned at least 5% of a core since the
+previous sample (cgroup v2 `cpu.stat` via `docker exec`, else `docker stats`); busy counts
+as output, so a silent jest or tsc run is not killed. `stageWallClockSeconds` in
+`config.json` (default 10800) is the hard stop for one agent or check command however busy
+it looks, and `toolTimeoutSeconds` (default 3600) is the container Bash tool timeout,
+separate from the idle budget. On timeout the container is killed, whatever the agent left
+uncommitted is committed on the host as the agent (`.env` excluded), and
+`AgentIdleTimeoutError` is raised; then the develop stage looks at what actually landed:
 
 | state at timeout | what happens |
 |---|---|
 | 0 commits on the branch | stage fails, item parks; nothing to salvage |
 | commits + a pull request already open | treated as done; the agent only stalled after finishing |
-| commits, no pull request | **salvage pass**: one constrained second agent, in a fresh container (`min(idle, 300)s` budget), that may only make the branch green and open the draft PR. No new features, no scope change, no amending |
+| commits, no pull request | **salvage pass**: one constrained second agent, in a fresh container (full idle budget), that may only make the branch green and open the draft PR. No new features, no scope change, no amending |
 
 Every stage has its own salvage contract, and the fresh-eyes stages read a different
 state at timeout: no pull request at all is unsalvageable, a pull request already

@@ -1,3 +1,4 @@
+import { MAX_TIMER_SECONDS } from "../project/selfHealingConfig.js";
 import { hostGitEnv } from "./gitGuard.js";
 import { execFileSync, spawn } from "node:child_process";
 
@@ -76,14 +77,22 @@ function timedOut(cause: unknown): boolean {
   return typeof cause === "object" && cause !== null && "code" in cause && cause.code === "ETIMEDOUT";
 }
 
+export type IdleLimit = "idle" | "wall-clock";
+
 export class AgentIdleTimeoutError extends Error {
   readonly agentIdleTimeout = true;
 
   constructor(
     readonly idleTimeoutSeconds: number,
     readonly command: string,
+    readonly limit: IdleLimit = "idle",
+    readonly wallClockSeconds?: number,
   ) {
-    super(`agent produced no output for ${idleTimeoutSeconds}s (${command}) — killed`);
+    super(
+      limit === "wall-clock"
+        ? `${command} ran past its wall clock of ${wallClockSeconds}s — killed`
+        : `agent produced no output for ${idleTimeoutSeconds}s (${command}) — killed`,
+    );
     this.name = "AgentIdleTimeoutError";
   }
 }
@@ -194,17 +203,37 @@ export function silenceAfterTick(silentMs: number, elapsedMs: number, tickMs: nu
   return silentMs + elapsedMs;
 }
 
+export interface IdleOptions {
+  idleTimeoutSeconds: number;
+  /** Hard stop, however chatty or busy the command is. */
+  wallClockSeconds: number;
+  /** Asked once the command has been silent for half its budget: true counts as output (CPU-busy jest/tsc). */
+  busy?: () => boolean;
+}
+
+function idleOptions(idle: number | IdleOptions): IdleOptions {
+  const options = typeof idle === "number" ? { idleTimeoutSeconds: idle, wallClockSeconds: Number.POSITIVE_INFINITY } : idle;
+  if (!Number.isFinite(options.idleTimeoutSeconds) || options.idleTimeoutSeconds < 1) {
+    throw new Error(`idleTimeoutSeconds must be a positive number, got ${options.idleTimeoutSeconds}`);
+  }
+  if (!(options.wallClockSeconds >= options.idleTimeoutSeconds)) {
+    throw new Error(`wallClockSeconds must be at least the idle timeout, got ${options.wallClockSeconds}`);
+  }
+  if (Number.isFinite(options.wallClockSeconds) && options.wallClockSeconds > MAX_TIMER_SECONDS) {
+    throw new Error(`wallClockSeconds must be at most ${MAX_TIMER_SECONDS}, got ${options.wallClockSeconds}`);
+  }
+  return options;
+}
+
 export async function runWithIdleTimeout(
   runner: CommandRunner,
   request: StartRequest,
-  idleTimeoutSeconds: number,
+  idle: number | IdleOptions,
 ): Promise<CommandResult> {
-  if (!Number.isFinite(idleTimeoutSeconds) || idleTimeoutSeconds < 1) {
-    throw new Error(`idleTimeoutSeconds must be a positive number, got ${idleTimeoutSeconds}`);
-  }
+  const { idleTimeoutSeconds, wallClockSeconds, busy } = idleOptions(idle);
   const budgetMs = idleTimeoutSeconds * 1000;
   const tickMs = Math.min(IDLE_TICK_MS, budgetMs);
-  let timedOut = false;
+  let stoppedBy: IdleLimit | undefined;
   let silentMs = 0;
   let lastTick = Date.now();
 
@@ -217,23 +246,31 @@ export async function runWithIdleTimeout(
     },
   });
 
+  const stop = (limit: IdleLimit): void => {
+    if (stoppedBy) return;
+    stoppedBy = limit;
+    running.kill();
+  };
+
   const ticker = setInterval(() => {
-    if (timedOut) return;
+    if (stoppedBy) return;
     const now = Date.now();
     silentMs = silenceAfterTick(silentMs, now - lastTick, tickMs);
     lastTick = now;
-    if (silentMs < budgetMs) return;
-    timedOut = true;
-    running.kill();
+    if (busy && silentMs >= budgetMs / 2 && busy()) silentMs = 0;
+    if (silentMs >= budgetMs) stop("idle");
   }, tickMs);
   ticker.unref?.();
+  const wallClock = Number.isFinite(wallClockSeconds) ? setTimeout(() => stop("wall-clock"), wallClockSeconds * 1000) : undefined;
+  wallClock?.unref?.();
 
   try {
     return await running.wait();
   } catch (cause) {
-    if (timedOut) throw new AgentIdleTimeoutError(idleTimeoutSeconds, request.command);
+    if (stoppedBy) throw new AgentIdleTimeoutError(idleTimeoutSeconds, request.command, stoppedBy, wallClockSeconds);
     throw cause;
   } finally {
     clearInterval(ticker);
+    clearTimeout(wallClock);
   }
 }

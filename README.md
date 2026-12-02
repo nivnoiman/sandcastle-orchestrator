@@ -128,7 +128,9 @@ A multi-repo example with a compose verify environment is in [`examples/demo/.sa
 | `imageTag` | `sandcastle:latest` | Agent image |
 | `memoryProject` | derived from the project root | `~/.claude/projects/<this>/memory` holds `load_bearing_memories` |
 | `stateDir` | `<project>/.sandcastle` | Env files, logs, lock, queue, `ui-<parent>.log` |
-| `idleTimeoutSeconds` | `1200` | Per-agent idle budget in seconds (positive number, clamped to [60, 7200]). `--idle-timeout` and `SANDCASTLE_IDLE_TIMEOUT` (in `<project>/.sandcastle/.env.orchestrator`) win over it. Also bounds a single foreground Bash call in the container, so set it above your longest test run |
+| `idleTimeoutSeconds` | `1200` | Per-agent idle budget in seconds (positive number, clamped to [60, 7200]). `--idle-timeout` and `SANDCASTLE_IDLE_TIMEOUT` (in `<project>/.sandcastle/.env.orchestrator`) win over it. A silent but CPU-busy container counts as alive |
+| `toolTimeoutSeconds` | `3600` | Bash tool timeout inside agent containers: bounds one foreground command, so set it above your longest test run |
+| `stageWallClockSeconds` | `10800` | Hard stop for one agent or check command, however busy it looks |
 | `repos.<name>.github` | required | `owner/name`. `<name>` is what the `repo:<name>` label says. |
 | `repos.<name>.path` | `.` for the hub repo, else `../<name>` | Local checkout, relative to the project root |
 | `repos.<name>.bootstrap` | none | Runs in every agent container before work (`npm ci`, `pnpm install ...`) |

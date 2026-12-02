@@ -99,6 +99,38 @@ export function countCommitsAhead(
   return stdout.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
 }
 
+const UNTRACKED_SANDBOX_ENV_FILE = ".env";
+const NEVER_STAGED_LEFTOVER_PATHS: readonly string[] = [UNTRACKED_SANDBOX_ENV_FILE];
+
+function leftoverPaths(porcelain: string): string[] {
+  return porcelain
+    .split(/\r?\n/)
+    .map((line) => line.slice(3).split(" -> ").at(-1)?.trim() ?? "")
+    .filter((path) => path.length > 0 && !NEVER_STAGED_LEFTOVER_PATHS.includes(path));
+}
+
+export interface GitIdentity {
+  name: string;
+  email: string;
+}
+
+/** Commits whatever a killed agent left uncommitted, on the host, as `author`; returns the paths it committed. */
+export function commitLeftovers(runner: CommandRunner, worktree: string, subject: string, author: GitIdentity): string[] {
+  const status = runner.run({ command: "git", args: ["status", "--porcelain", "--untracked-files=all"], cwd: worktree });
+  const paths = leftoverPaths(status.stdout);
+  if (paths.length === 0) return [];
+  const excludes = NEVER_STAGED_LEFTOVER_PATHS.map((path) => `:(exclude)${path}`);
+  runner.run({ command: "git", args: ["add", "--all", "--", ".", ...excludes], cwd: worktree });
+  const env = {
+    GIT_AUTHOR_NAME: author.name,
+    GIT_AUTHOR_EMAIL: author.email,
+    GIT_COMMITTER_NAME: author.name,
+    GIT_COMMITTER_EMAIL: author.email,
+  };
+  runner.run({ command: "git", args: ["commit", "--no-verify", "-m", subject], cwd: worktree, env });
+  return paths;
+}
+
 export function isRebasedOnto(runner: CommandRunner, worktree: string, integrationBranch: string): boolean {
   try {
     runner.run({ command: "git", args: ["fetch", "origin", "--prune"], cwd: worktree });
@@ -229,7 +261,7 @@ export class RealGitOps implements GitBranchOps {
 
   private installSandboxEnv(repo: TargetRepo, target: string): void {
     const source = resolveSandboxEnvFile(this.deps.fs, this.deps.layout, repo);
-    this.deps.fs.copyFile(source, join(target, ".env"));
+    this.deps.fs.copyFile(source, join(target, UNTRACKED_SANDBOX_ENV_FILE));
   }
 
   private removeWorktree(cwd: string, target: string): void {
