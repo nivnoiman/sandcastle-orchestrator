@@ -878,7 +878,11 @@ export class Engine {
       );
       return;
     }
-    this.commentQuietly(state, `sandcastle merges despite the red gate — infrastructure only: ${verdict.evidence}`, "the infra-only merge note");
+    this.commentQuietly(
+      state,
+      `sandcastle merges despite the red gate — infrastructure only: ${verdict.evidence}\n\nRisk: **${verdict.risk}** — ${verdict.why}`,
+      "the infra-only merge note",
+    );
     state.failureKind = undefined;
     this.mergeItem(state);
   }
