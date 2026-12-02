@@ -103,7 +103,7 @@ describe("the Doctor", () => {
 
     expect(run.item().phase).toBe("done");
     expect(run.adapters.log).toContain("merge-pr #17");
-    const mergeNote = run.adapters.comments.find((comment) => comment.body.includes("merges despite the red gate"))?.body ?? "";
+    const mergeNote = run.adapters.comments.find((comment) => comment.body.includes("merges despite the red gate"))?.body;
     expect(mergeNote).toContain(`Risk: **${risk}** — only the e2e runner is red`);
     expect(mergeNote).toContain("runner OOM");
   });
