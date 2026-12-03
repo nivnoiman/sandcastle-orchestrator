@@ -95,14 +95,17 @@ describe("the Doctor", () => {
     expect(run.adapters.comments.some((comment) => comment.body.includes('"action": "escalate"'))).toBe(true);
   });
 
-  it("merges an infra-only red verify gate at low or medium risk", () => {
+  it.each(["low", "medium"] as const)("merges an infra-only red verify gate at %s risk, stating risk and why", (risk) => {
     const run = doctoredRun();
     for (const stage of ["develop", "simplify", "review"]) run.finish(stage);
     run.failEmpty("verify");
-    run.verdict("verify", { risk: "medium", why: "only the e2e runner is red", action: "merge-infra-only", evidence: "runner OOM" });
+    run.verdict("verify", { risk, why: "only the e2e runner is red", action: "merge-infra-only", evidence: "runner OOM" });
 
     expect(run.item().phase).toBe("done");
     expect(run.adapters.log).toContain("merge-pr #17");
+    const mergeNote = run.adapters.comments.find((comment) => comment.body.includes("merges despite the red gate"))?.body;
+    expect(mergeNote).toContain(`Risk: **${risk}** — only the e2e runner is red`);
+    expect(mergeNote).toContain("runner OOM");
   });
 
   it("refuses an infra-only merge for a stage before the verify gate", () => {
